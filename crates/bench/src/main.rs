@@ -1,5 +1,4 @@
 /// Engine throughput benchmark.
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -25,25 +24,31 @@ fn start() -> Board {
     b
 }
 
-static RNG: AtomicU64 = AtomicU64::new(0x9E3779B97F4A7C15);
+struct XorShift(u64);
 
-fn next() -> u64 {
-    let mut r = RNG.load(Ordering::Relaxed);
-    r ^= r << 13;
-    r ^= r >> 7;
-    r ^= r << 17;
-    RNG.store(r, Ordering::Relaxed);
-    r
+impl XorShift {
+    fn new(seed: u64) -> Self {
+        XorShift(seed)
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut r = self.0;
+        r ^= r << 13;
+        r ^= r >> 7;
+        r ^= r << 17;
+        self.0 = r;
+        r
+    }
 }
 
 /// Random but not blatantly suicidal moves, plus random food spawns.
-fn random_moves(b: &mut Board, moves: &mut [Dir]) {
+fn random_moves(b: &mut Board, moves: &mut [Dir], rng: &mut XorShift) {
     let g = b.geometry().clone();
-    for s in 0..b.num_snakes() {
+    for (s, mv) in moves.iter_mut().enumerate().take(b.num_snakes()) {
         if b.alive(s) {
             let h = b.head(s);
             let neck = b.body(s, 1);
-            let mut d = Dir::from_index((next() % 4) as usize);
+            let mut d = Dir::from_index((rng.next() % 4) as usize);
             let mut tries = 0;
             while tries < 4 {
                 let nb = g.neighbor(h, d);
@@ -54,11 +59,11 @@ fn random_moves(b: &mut Board, moves: &mut [Dir]) {
                     break;
                 }
             }
-            moves[s] = d;
+            *mv = d;
         }
     }
-    if next() % 100 < 15 {
-        let c = (next() % g.cells() as u64) as i32;
+    if rng.next() % 100 < 15 {
+        let c = (rng.next() % g.cells() as u64) as i32;
         if b.occupancy(c) == 0 {
             b.set_food(c, true);
         }
@@ -70,11 +75,12 @@ fn sample_positions(count: usize) -> Vec<Board> {
     let init = start();
     let mut b = Board::new(geo(), 4);
     let mut moves = vec![Dir::Up; 4];
+    let mut rng = XorShift::new(0x9E3779B97F4A7C15);
     let mut res = Vec::new();
     while res.len() < count {
         b.copy_from(&init);
         while b.alive_count() >= 2 && b.turn() < 60 {
-            random_moves(&mut b, &mut moves);
+            random_moves(&mut b, &mut moves, &mut rng);
             b.step(&moves);
             if b.turn() >= 20 && b.turn() % 10 == 0 && b.alive_count() >= 2 && res.len() < count {
                 res.push(b.clone_board());
@@ -201,19 +207,19 @@ fn mixed_positions(n: usize, count: usize) -> Vec<Board> {
     let starts = [(1, 1), (9, 9), (1, 9), (9, 1)];
     while res.len() < count {
         let mut b = Board::new(g.clone(), n);
-        for i in 0..n {
-            let c = g.cell(starts[i].0, starts[i].1);
+        for &(x, y) in starts.iter().take(n) {
+            let c = g.cell(x, y);
             b.add_snake(100, &[c, c, c]);
         }
         b.set_food(g.cell(5, 5), true);
         let mut moves = vec![Dir::Up; n];
         while b.alive_count() >= 2 && b.turn() < 90 && res.len() < count {
-            for s in 0..n {
-                moves[s] = Dir::from_index(rng.next_usize(4));
+            for (s, mv) in moves.iter_mut().enumerate().take(n) {
+                *mv = Dir::from_index(rng.next_usize(4));
                 for _ in 0..4 {
-                    let nb = g.neighbor(b.head(s), moves[s]);
+                    let nb = g.neighbor(b.head(s), *mv);
                     if nb < 0 || b.occupancy(nb) > 0 {
-                        moves[s] = Dir::from_index(rng.next_usize(4));
+                        *mv = Dir::from_index(rng.next_usize(4));
                     }
                 }
             }
@@ -347,7 +353,11 @@ fn fingerprint() {
     }
     let text = lines.join("\n");
     let hash = Sha256::digest(text.as_bytes());
-    let hex: String = hash.iter().map(|b| format!("{:02X}", b)).collect();
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(hash.len() * 2);
+    for b in hash {
+        write!(&mut hex, "{b:02X}").unwrap();
+    }
     std::fs::write("/tmp/snake-fingerprint.txt", &text).unwrap();
     println!("fingerprint {} lines {}", lines.len(), hex);
 }
@@ -394,11 +404,12 @@ fn main() {
     let init = start();
     let mut b = Board::new(geo(), 4);
     let mut moves = vec![Dir::Up; 4];
+    let mut rng = XorShift::new(0x9E3779B97F4A7C15);
     measure("step (random playout)", 1.0, || {
         b.copy_from(&init);
         let mut n = 0i64;
         while b.alive_count() >= 2 && b.turn() < 200 {
-            random_moves(&mut b, &mut moves);
+            random_moves(&mut b, &mut moves, &mut rng);
             b.step(&moves);
             n += 1;
         }

@@ -108,7 +108,9 @@ pub fn info() -> Info {
     Info { apiversion: "1", author: "xerxes2", color: "#7b2ff7", head: "fang", tail: "bolt", version: VERSION.as_str() }
 }
 
-static GEOMETRIES: LazyLock<Mutex<HashMap<(i32, i32), Arc<Geometry>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type GeometryCache = Mutex<HashMap<(i32, i32), Arc<Geometry>>>;
+
+static GEOMETRIES: LazyLock<GeometryCache> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn geometry(w: i32, h: i32) -> Arc<Geometry> {
     let mut map = GEOMETRIES.lock().unwrap();
@@ -116,11 +118,8 @@ pub fn geometry(w: i32, h: i32) -> Arc<Geometry> {
 }
 
 /// An array field the engine left out counts as empty.
-pub fn or_empty<'a, T>(a: &'a Option<Vec<T>>) -> &'a [T] {
-    match a {
-        Some(v) => v.as_slice(),
-        None => &[],
-    }
+pub fn or_empty<T>(a: &Option<Vec<T>>) -> &[T] {
+    a.as_deref().unwrap_or(&[])
 }
 
 pub fn ruleset_name(g: &Game) -> &str {

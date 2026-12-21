@@ -24,7 +24,6 @@ pub struct Features {
 /// All buffers are preallocated, so it does not allocate.
 pub struct Territory {
     geo: Arc<Geometry>,
-    cells: usize,
     dist: Vec<i32>,
     /// -1 unreached, -2 reached by several snakes at the same time (contested), otherwise the snake index
     owner: Vec<i32>,
@@ -73,7 +72,6 @@ impl Territory {
 
         Territory {
             geo,
-            cells,
             dist: vec![0; cells],
             owner: vec![0; cells],
             vacate: vec![0; cells],
@@ -337,7 +335,6 @@ impl Territory {
                 }
             }
         }
-        let _ = self.cells;
     }
 }
 
@@ -349,6 +346,7 @@ impl Eval {
     pub const WIN: f64 = 1e6;
 
     /// The evaluation formula.
+    #[inline]
     pub fn combine(w: &Weights, f: &Features) -> f64 {
         let cap = w.len_cap as i32;
         let len_diff = if f.others == 0 { 0 } else { (f.my_len - f.max_opp_len).clamp(-cap, cap) };
@@ -385,6 +383,7 @@ impl Eval {
     }
 
     /// Features of snake me from a filled Territory (`Territory::voronoi` already run).
+    #[inline]
     pub fn features(t: &Territory, b: &Board, me: usize) -> Features {
         let mut others = 0;
         let mut max_opp_area = 0;
@@ -408,6 +407,7 @@ impl Eval {
     }
 
     /// Score from snake me's point of view: Loss if dead, Win if the only survivor, else the weighted features.
+    #[inline]
     pub fn evaluate(w: &Weights, t: &mut Territory, b: &Board, me: usize) -> f64 {
         if !b.alive(me) {
             Self::LOSS
@@ -432,6 +432,7 @@ impl Eval {
 /// (excluding off-board moves and turning back onto the neck) and take the worst case; break ties on the average.
 pub struct Policy {
     geo: Arc<Geometry>,
+    weights: Weights,
     territory: Territory,
     scratch: Board,
     moves: Vec<Dir>,
@@ -444,6 +445,7 @@ pub struct Policy {
 impl Policy {
     pub fn create(geo: Arc<Geometry>, max_snakes: usize) -> Self {
         Policy {
+            weights: Weights::defaults(),
             territory: Territory::new(geo.clone(), max_snakes),
             scratch: Board::new(geo.clone(), max_snakes),
             moves: vec![Dir::Up; max_snakes],
@@ -480,6 +482,7 @@ impl Policy {
             }
         }
 
+        let weights = self.weights;
         let my_head = b.head(me);
         let mut best = Dir::Up;
         let mut best_worst = f64::NEG_INFINITY;
@@ -499,7 +502,7 @@ impl Policy {
                     }
                     self.scratch.copy_from(b);
                     self.scratch.step(&self.moves);
-                    let v = Eval::evaluate(&Weights::defaults(), &mut self.territory, &self.scratch, me);
+                    let v = Eval::evaluate(&weights, &mut self.territory, &self.scratch, me);
                     if v < worst {
                         worst = v;
                     }

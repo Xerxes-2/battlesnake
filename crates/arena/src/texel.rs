@@ -3,11 +3,17 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock};
+
+use rayon::prelude::*;
 
 use serde_json::Value;
 use snake_engine::*;
+
+fn geo11() -> Arc<Geometry> {
+    static GEO: LazyLock<Arc<Geometry>> = LazyLock::new(|| Arc::new(Geometry::new(11, 11)));
+    GEO.clone()
+}
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -43,23 +49,29 @@ fn game_samples(players: usize, path: &Path) -> Vec<Sample> {
     {
         return vec![];
     }
-    let geo = Arc::new(Geometry::new(11, 11));
+    let geo = geo11();
     let mut an = Territory::new(geo.clone(), players);
     let fname = path.file_name().unwrap().to_string_lossy().to_string();
     let valid = i32::from_str_radix(&fname[..2], 16).unwrap() % 5 == 0;
     let mut out = Vec::new();
+    let mut b = Board::new(geo.clone(), players);
+    let mut body_cells = Vec::with_capacity(geo.cells());
+    let mut deaths = Vec::with_capacity(players);
 
     for f in r["frames"].as_array().unwrap() {
         let turn = f["t"].as_i64().unwrap() as i32;
         let snakes = f["snakes"].as_array().unwrap();
         let alive = snakes.len();
         if turn >= 3 && alive >= 2 {
-            let mut b = Board::new(geo.clone(), players);
-            let mut deaths = Vec::with_capacity(alive);
+            b.reset();
+            deaths.clear();
             for s in snakes {
                 let body = s["body"].as_array().unwrap();
-                let cells: Vec<i32> = (0..body.len()).step_by(2).map(|i| xy(&geo, body, i)).collect();
-                b.add_snake(s["hp"].as_i64().unwrap() as i32, &cells);
+                body_cells.clear();
+                for i in (0..body.len()).step_by(2) {
+                    body_cells.push(xy(&geo, body, i));
+                }
+                b.add_snake(s["hp"].as_i64().unwrap() as i32, &body_cells);
                 deaths.push(s.get("dt").and_then(|d| d.as_i64()).map(|d| d as i32).unwrap_or(i32::MAX));
             }
             let food = f["food"].as_array().unwrap();
@@ -103,36 +115,13 @@ fn json_files(dir: &str) -> Vec<PathBuf> {
 
 fn load(dir: &str, players: usize) -> Vec<Sample> {
     let files = json_files(dir);
-    let n = files.len();
-    let parts: Arc<Mutex<Vec<Option<Vec<Sample>>>>> = Arc::new(Mutex::new(vec![None; n]));
-    let next = Arc::new(AtomicUsize::new(0));
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            let files = &files;
-            let parts = parts.clone();
-            let next = next.clone();
-            scope.spawn(move || {
-                loop {
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    if i >= files.len() {
-                        break;
-                    }
-                    let v = game_samples(players, &files[i]);
-                    parts.lock().unwrap()[i] = Some(v);
-                }
-            });
-        }
-    });
-    let parts = parts.lock().unwrap();
+    let parts: Vec<Vec<Sample>> = files.par_iter().map(|f| game_samples(players, f)).collect();
     let mut games = 0;
     let mut all = Vec::new();
-    for p in parts.iter() {
-        if let Some(v) = p {
-            if !v.is_empty() {
-                games += 1;
-                all.extend_from_slice(v);
-            }
+    for v in parts {
+        if !v.is_empty() {
+            games += 1;
+            all.extend(v);
         }
     }
     println!("{} games, {} samples ({} validation)", games, all.len(), all.iter().filter(|s| s.valid).count());
@@ -141,30 +130,16 @@ fn load(dir: &str, players: usize) -> Vec<Sample> {
 
 /// Mean squared error of sigmoid(eval / k) against the labels.
 fn error(samples: &[Sample], valid: bool, w: Weights, k: f64, bias: f64) -> f64 {
-    let chunks = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    let results: Vec<(f64, i32)> = std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for c in 0..chunks {
-            handles.push(scope.spawn(move || {
-                let mut e = 0.0;
-                let mut n = 0;
-                for i in (c..samples.len()).step_by(chunks) {
-                    let s = &samples[i];
-                    if s.valid == valid {
-                        let p = 1.0 / (1.0 + (-(score(&w, s) + bias) / k).exp());
-                        let d = s.label as f64 - p;
-                        e += d * d;
-                        n += 1;
-                    }
-                }
-                (e, n)
-            }));
-        }
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    let sum_e: f64 = results.iter().map(|x| x.0).sum();
-    let sum_n: i32 = results.iter().map(|x| x.1).sum();
-    sum_e / sum_n as f64
+    let (sum_e, sum_n) = samples
+        .par_iter()
+        .filter(|s| s.valid == valid)
+        .map(|s| {
+            let p = 1.0 / (1.0 + (-(score(&w, s) + bias) / k).exp());
+            let d = s.label as f64 - p;
+            (d * d, 1i32)
+        })
+        .reduce(|| (0.0, 0), |(e1, n1), (e2, n2)| (e1 + e2, n1 + n2));
+    if sum_n == 0 { 0.0 } else { sum_e / sum_n as f64 }
 }
 
 /// Golden-section search for the scale K that best fits the given weights.
@@ -226,8 +201,11 @@ pub fn run(argv: &[String]) {
     let (k, bias0) = fit_k_bias(&samples, start);
     let mean = samples.iter().map(|s| s.label as f64).sum::<f64>() / samples.len() as f64;
     let const_err = |valid: bool| -> f64 {
-        let v: Vec<_> = samples.iter().filter(|s| s.valid == valid).collect();
-        v.iter().map(|s| (s.label as f64 - mean).powi(2)).sum::<f64>() / v.len() as f64
+        let (sum, n) = samples
+            .iter()
+            .filter(|s| s.valid == valid)
+            .fold((0.0, 0usize), |(sum, n), s| (sum + (s.label as f64 - mean).powi(2), n + 1));
+        sum / n as f64
     };
     println!(
         "K = {:.1} bias {:.1}  train {:.6}  valid {:.6}  (always predicting the mean {:.3}: train {:.6} valid {:.6})",
@@ -356,7 +334,7 @@ fn dump_game(players: usize, path: &Path) -> Vec<[f32; 30]> {
     {
         return vec![];
     }
-    let geo = Arc::new(Geometry::new(11, 11));
+    let geo = geo11();
     let w = Weights::for_snakes(players);
     let mut an = Territory::new(geo.clone(), players);
     let fname = path.file_name().unwrap().to_string_lossy().to_string();
@@ -367,19 +345,26 @@ fn dump_game(players: usize, path: &Path) -> Vec<[f32; 30]> {
     let mut fd: Vec<Vec<i32>> = (0..players).map(|_| vec![0i32; cells]).collect();
     let mut reach = vec![0i32; players];
     let mut out = Vec::new();
+    let mut b = Board::new(geo.clone(), players);
+    let mut body_cells = Vec::with_capacity(cells);
+    let mut deaths = Vec::with_capacity(players);
+    let mut mine = Vec::with_capacity(players);
 
     for f in r["frames"].as_array().unwrap() {
         let turn = f["t"].as_i64().unwrap() as i32;
         let snakes = f["snakes"].as_array().unwrap();
         let alive = snakes.len();
         if turn >= 3 && alive >= 2 {
-            let mut b = Board::new(geo.clone(), players);
-            let mut deaths = Vec::with_capacity(alive);
-            let mut mine = Vec::with_capacity(alive);
+            b.reset();
+            deaths.clear();
+            mine.clear();
             for s in snakes {
                 let body = s["body"].as_array().unwrap();
-                let cells_v: Vec<i32> = (0..body.len()).step_by(2).map(|i| xy(&geo, body, i)).collect();
-                b.add_snake(s["hp"].as_i64().unwrap() as i32, &cells_v);
+                body_cells.clear();
+                for i in (0..body.len()).step_by(2) {
+                    body_cells.push(xy(&geo, body, i));
+                }
+                b.add_snake(s["hp"].as_i64().unwrap() as i32, &body_cells);
                 deaths.push(s.get("dt").and_then(|d| d.as_i64()).map(|d| d as i32).unwrap_or(i32::MAX));
                 mine.push(s["a"].as_str() == Some("Xerxes-2"));
             }
@@ -459,8 +444,8 @@ fn dump_game(players: usize, path: &Path) -> Vec<[f32; 30]> {
                 for c in 0..cells {
                     if b.is_food(c as i32) {
                         let mut od = 99;
-                        for s in 0..alive {
-                            let d = fd[s][c];
+                        for (s, row) in fd.iter().enumerate() {
+                            let d = row[c];
                             if s != me && d >= 0 {
                                 od = od.min(d);
                                 opp_nf = opp_nf.min(d);
@@ -562,33 +547,7 @@ pub fn dump(argv: &[String]) {
     let out_file = &argv[3];
     let players = if mode == "duel" { 2 } else { 4 };
     let files = json_files(dir);
-    let n = files.len();
-    let parts: Arc<Mutex<Vec<Option<Vec<[f32; 30]>>>>> = Arc::new(Mutex::new(vec![None; n]));
-    let next = Arc::new(AtomicUsize::new(0));
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            let files = &files;
-            let parts = parts.clone();
-            let next = next.clone();
-            scope.spawn(move || {
-                loop {
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    if i >= files.len() {
-                        break;
-                    }
-                    parts.lock().unwrap()[i] = Some(dump_game(players, &files[i]));
-                }
-            });
-        }
-    });
-    let parts = parts.lock().unwrap();
-    let mut rows = Vec::new();
-    for p in parts.iter() {
-        if let Some(v) = p {
-            rows.extend_from_slice(v);
-        }
-    }
+    let rows: Vec<[f32; 30]> = files.par_iter().flat_map_iter(|p| dump_game(players, p)).collect();
     let mut bw = std::io::BufWriter::new(File::create(out_file).unwrap());
     for row in &rows {
         for v in row {

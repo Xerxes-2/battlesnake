@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
 const WINDOW: usize = 20;
@@ -15,7 +15,7 @@ static MARGIN: LazyLock<f64> = LazyLock::new(|| env_ms("SNAKE_MARGIN_MS", 80.0))
 
 #[derive(Default)]
 struct GameClock {
-    recent: Vec<f64>,
+    recent: VecDeque<f64>,
     last_compute: Option<f64>,
 }
 
@@ -23,27 +23,21 @@ static GAMES: LazyLock<Mutex<HashMap<String, GameClock>>> = LazyLock::new(|| Mut
 
 /// Adds the network time measured from the engine's `latency` (ms, as sent) for a turn we computed for
 /// `last_compute` ms. A timed-out turn reports the timeout itself, so that sample is only a lower bound.
-fn add_sample(recent: &mut Vec<f64>, last_compute: Option<f64>, latency: &str) {
-    if let (Ok(l), Some(lc)) = (latency.trim().parse::<i32>(), last_compute) {
-        if l > 0 {
-            let measured = (l as f64 - lc).max(0.0);
-            recent.push(measured);
-            if recent.len() > WINDOW {
-                let drop = recent.len() - WINDOW;
-                recent.drain(0..drop);
-            }
+fn add_sample(recent: &mut VecDeque<f64>, last_compute: Option<f64>, latency: &str) {
+    if let (Ok(l), Some(lc)) = (latency.trim().parse::<i32>(), last_compute)
+        && l > 0
+    {
+        let measured = (l as f64 - lc).max(0.0);
+        recent.push_back(measured);
+        if recent.len() > WINDOW {
+            recent.pop_front();
         }
     }
 }
 
 /// The network estimate: the worst recent measurement, None before the first one.
-fn estimate(recent: &[f64]) -> Option<f64> {
-    recent.iter().copied().fold(None, |acc, x| {
-        Some(match acc {
-            Some(m) => m.max(x),
-            None => x,
-        })
-    })
+fn estimate(recent: &VecDeque<f64>) -> Option<f64> {
+    recent.iter().copied().reduce(f64::max)
 }
 
 /// Search time for an estimated network time (None = unknown) and the engine's timeout in ms (0 = default 500).
@@ -66,7 +60,7 @@ pub fn budget(game_id: &str, turn: i32, timeout: i32, latency: &str) -> (f64, f6
         add_sample(&mut c.recent, c.last_compute, latency);
     }
     let net = estimate(&c.recent);
-    let net = if turn < COLD_TURNS { if let Some(n) = net { Some(n.max(*FIRST_TURN_NET)) } else { None } } else { net };
+    let net = if turn < COLD_TURNS { net.map(|n| n.max(*FIRST_TURN_NET)) } else { net };
     budget_for(net, timeout)
 }
 

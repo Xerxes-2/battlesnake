@@ -230,34 +230,36 @@ fn setup(rng: &mut Rand, n: usize) -> Board {
     let mut cardinals = [(mn, md), (md, mn), (md, mx), (mx, md)];
     shuffle(rng, &mut corners);
     shuffle(rng, &mut cardinals);
-    let mut starts = Vec::with_capacity(8);
+    let mut starts = [(0i32, 0i32); 8];
     if rng.next_usize(2) == 0 {
-        starts.extend_from_slice(&corners);
-        starts.extend_from_slice(&cardinals);
+        starts[..4].copy_from_slice(&corners);
+        starts[4..].copy_from_slice(&cardinals);
     } else {
-        starts.extend_from_slice(&cardinals);
-        starts.extend_from_slice(&corners);
+        starts[..4].copy_from_slice(&cardinals);
+        starts[4..].copy_from_slice(&corners);
     }
 
-    for s in 0..n {
-        let c = geo.cell(starts[s].0, starts[s].1);
+    for &(x, y) in starts.iter().take(n) {
+        let c = geo.cell(x, y);
         b.add_snake(100, &[c, c, c]);
     }
 
     let (cx, cy) = (5, 5);
-    for s in 0..n {
-        let (hx, hy) = starts[s];
-        let options: Vec<(i32, i32)> = [(hx - 1, hy - 1), (hx - 1, hy + 1), (hx + 1, hy - 1), (hx + 1, hy + 1)]
-            .into_iter()
-            .filter(|&(px, py)| {
-                (px, py) != (cx, cy)
-                    && !b.is_food(geo.cell(px, py))
-                    && ((px < hx && hx < cx) || (cx < hx && hx < px) || (py < hy && hy < cy) || (cy < hy && hy < py))
-                    && !((px == 0 || px == 10) && (py == 0 || py == 10))
-            })
-            .collect();
-        if !options.is_empty() {
-            let p = options[rng.next_usize(options.len())];
+    for &(hx, hy) in starts.iter().take(n) {
+        let mut options = [(0i32, 0i32); 4];
+        let mut n_options = 0;
+        for (px, py) in [(hx - 1, hy - 1), (hx - 1, hy + 1), (hx + 1, hy - 1), (hx + 1, hy + 1)] {
+            if (px, py) != (cx, cy)
+                && !b.is_food(geo.cell(px, py))
+                && ((px < hx && hx < cx) || (cx < hx && hx < px) || (py < hy && hy < cy) || (cy < hy && hy < py))
+                && !((px == 0 || px == 10) && (py == 0 || py == 10))
+            {
+                options[n_options] = (px, py);
+                n_options += 1;
+            }
+        }
+        if n_options > 0 {
+            let p = options[rng.next_usize(n_options)];
             b.set_food(geo.cell(p.0, p.1), true);
         }
     }
@@ -265,31 +267,49 @@ fn setup(rng: &mut Rand, n: usize) -> Board {
     b
 }
 
+/// Reusable scratch buffers for [`spawn_food`].
+struct SpawnScratch {
+    blocked: Vec<u8>,
+    free: Vec<i32>,
+}
+
+impl SpawnScratch {
+    fn new(cells: usize) -> Self {
+        SpawnScratch { blocked: vec![0; cells], free: Vec::with_capacity(cells) }
+    }
+}
+
 /// Standard map food: top up to minimumFood=1, else spawn one with foodSpawnChance=15.
-fn spawn_food(b: &mut Board, rng: &mut Rand) {
+fn spawn_food(b: &mut Board, rng: &mut Rand, scratch: &mut SpawnScratch) {
     let geo = b.geometry().clone();
+    let cells = geo.cells();
     let mut n_food = 0;
-    for c in 0..geo.cells() as i32 {
+    for c in 0..cells as i32 {
         if b.is_food(c) {
             n_food += 1;
         }
     }
     if n_food < 1 || (100 - rng.next_usize(100) as i32) < 15 {
-        let mut blocked = vec![false; geo.cells()];
+        scratch.blocked.fill(0);
         for s in 0..b.num_snakes() {
             if b.alive(s) {
                 for d in Dir::ALL {
                     let nb = geo.neighbor(b.head(s), d);
                     if nb >= 0 {
-                        blocked[nb as usize] = true;
+                        scratch.blocked[nb as usize] = 1;
                     }
                 }
             }
         }
-        let free: Vec<i32> =
-            (0..geo.cells() as i32).filter(|&c| b.occupancy(c) == 0 && !b.is_food(c) && !blocked[c as usize]).collect();
-        if !free.is_empty() {
-            b.set_food(free[rng.next_usize(free.len())], true);
+        scratch.free.clear();
+        for c in 0..cells as i32 {
+            if b.occupancy(c) == 0 && !b.is_food(c) && scratch.blocked[c as usize] == 0 {
+                scratch.free.push(c);
+            }
+        }
+        if !scratch.free.is_empty() {
+            let c = scratch.free[rng.next_usize(scratch.free.len())];
+            b.set_food(c, true);
         }
     }
 }
@@ -308,18 +328,20 @@ fn play_bots(bots: &mut [Bot], seed: i32) -> (i32, i32) {
     let n = bots.len();
     let mut b = setup(&mut rng, n);
     let mut moves = vec![Dir::Up; n];
+    let mut scratch = SpawnScratch::new(geo11().cells());
+    let timeout = timeout_rate();
 
     while b.alive_count() > 1 && b.turn() < 1000 {
         for s in 0..n {
             if b.alive(s) {
                 moves[s] = (bots[s])(&b, s);
-                if timeout_rate() > 0.0 && lost.next_double() < timeout_rate() {
+                if timeout > 0.0 && lost.next_double() < timeout {
                     moves[s] = heading(&b, s);
                 }
             }
         }
         b.step(&moves);
-        spawn_food(&mut b, &mut rng);
+        spawn_food(&mut b, &mut rng, &mut scratch);
     }
 
     let mut winner = -1;
@@ -334,24 +356,12 @@ fn play_bots(bots: &mut [Bot], seed: i32) -> (i32, i32) {
 }
 
 fn opt(argv: &[String], name: &str, dflt: &str) -> String {
-    if let Some(i) = argv.iter().position(|a| a == name) {
-        if i + 1 < argv.len() {
-            return argv[i + 1].clone();
-        }
+    if let Some(i) = argv.iter().position(|a| a == name)
+        && i + 1 < argv.len()
+    {
+        return argv[i + 1].clone();
     }
     dflt.to_string()
-}
-
-/// Seat layout: duel = A B, standard = A B A B; `flip` swaps A and B.
-fn seats<T: Clone>(mode: &str, flip: bool, a: &T, b: &T) -> Vec<T> {
-    let ab = if flip { vec![b.clone(), a.clone()] } else { vec![a.clone(), b.clone()] };
-    if mode == "duel" {
-        ab
-    } else {
-        let mut v = ab.clone();
-        v.extend(ab);
-        v
-    }
 }
 
 fn elo_to_score(e: f64) -> f64 {
@@ -448,7 +458,7 @@ fn run_match(argv: &[String]) -> i32 {
     let (elo0, elo1) = (bounds[0], bounds[1]);
     let lower = (0.05f64 / 0.95).ln();
     let upper = (0.95f64 / 0.05).ln();
-    let stats = Arc::new(Mutex::new(MatchState {
+    let stats = Mutex::new(MatchState {
         stats: PairStats::default(),
         results: vec![-1; games as usize],
         wins_a: 0,
@@ -458,19 +468,20 @@ fn run_match(argv: &[String]) -> i32 {
         played: 0,
         verdict: String::new(),
         last_report: 0.0,
-    }));
-    let stop = Arc::new(AtomicBool::new(false));
-    let next = Arc::new(AtomicI64::new(-1));
+    });
+    let stop = AtomicBool::new(false);
+    let next = AtomicI64::new(-1);
     let sw = Instant::now();
+    let seats_n = if mode == "duel" { 2 } else { 4 };
+    let a_str = a.as_str();
+    let b_str = b_spec.as_str();
 
     std::thread::scope(|scope| {
         for _ in 0..par {
-            let stats = stats.clone();
-            let stop = stop.clone();
-            let next = next.clone();
-            let a = a.clone();
-            let b_spec = b_spec.clone();
-            let mode = mode.clone();
+            let stats = &stats;
+            let stop = &stop;
+            let next = &next;
+            let sw = &sw;
             scope.spawn(move || {
                 loop {
                     let g = next.fetch_add(1, Ordering::SeqCst) + 1;
@@ -478,13 +489,16 @@ fn run_match(argv: &[String]) -> i32 {
                         break;
                     }
                     let flip = g % 2 == 1;
-                    let specs = seats(&mode, flip, &a, &b_spec);
-                    let is_a = seats(&mode, flip, &true, &false);
-                    let mut bots: Vec<Bot> = specs.iter().map(|spec| make_bot(geo11(), specs.len(), spec)).collect();
+                    let mut bots: Vec<Bot> = (0..seats_n)
+                        .map(|i| {
+                            let is_a_seat = (i % 2 == 0) != flip;
+                            make_bot(geo11(), seats_n, if is_a_seat { a_str } else { b_str })
+                        })
+                        .collect();
                     let (w, t) = play_bots(&mut bots, seed0.wrapping_mul(100_003).wrapping_add((g / 2) as i32));
-                    let r = if w < 0 || a == b_spec {
+                    let r = if w < 0 || a_str == b_str {
                         1
-                    } else if is_a[w as usize] {
+                    } else if ((w as usize).is_multiple_of(2)) != flip {
                         2
                     } else {
                         0
@@ -574,23 +588,23 @@ fn run_tune(argv: &[String]) -> i32 {
             .map(|_| (0..k).map(|_| if rng_master.next_usize(2) == 0 { -1.0 } else { 1.0 }).collect())
             .collect();
         let seeds: Vec<i32> = (0..batch).map(|_| rng_master.next()).collect();
-        let results = Arc::new(Mutex::new(vec![0.0f64; batch]));
-        let snapshot = theta.clone();
+        let results = Mutex::new(vec![0.0f64; batch]);
         let jobs = batch * 2;
-        let next_job = Arc::new(AtomicUsize::new(0));
+        let next_job = AtomicUsize::new(0);
+        let spec = format!("nodes:{nodes}");
 
         std::thread::scope(|scope| {
             for _ in 0..par {
-                let results = results.clone();
-                let next_job = next_job.clone();
-                let snapshot = snapshot.clone();
-                let deltas = deltas.clone();
-                let seeds = seeds.clone();
-                let mode = mode.clone();
-                let nodes = nodes.clone();
-                let c = c.clone();
-                let lo = lo.clone();
-                let hi = hi.clone();
+                let results = &results;
+                let next_job = &next_job;
+                let snapshot = theta.as_slice();
+                let deltas = deltas.as_slice();
+                let seeds = seeds.as_slice();
+                let mode = mode.as_str();
+                let c = c.as_slice();
+                let lo = lo.as_slice();
+                let hi = hi.as_slice();
+                let spec = spec.as_str();
                 scope.spawn(move || {
                     loop {
                         let j = next_job.fetch_add(1, Ordering::SeqCst);
@@ -599,24 +613,36 @@ fn run_tune(argv: &[String]) -> i32 {
                         }
                         let i = j / 2;
                         let flip = j % 2 == 1;
-                        let plus = Weights::of_array(
-                            &(0..k)
-                                .map(|p| (snapshot[p] + c[p] * deltas[i][p]).clamp(lo[p], hi[p]))
-                                .collect::<Vec<_>>(),
-                        );
-                        let minus = Weights::of_array(
-                            &(0..k)
-                                .map(|p| (snapshot[p] - c[p] * deltas[i][p]).clamp(lo[p], hi[p]))
-                                .collect::<Vec<_>>(),
-                        );
-                        let ws = seats(&mode, flip, &plus, &minus);
-                        let is_plus = seats(&mode, flip, &true, &false);
-                        let spec = format!("nodes:{nodes}");
-                        let mut bots: Vec<Bot> = ws.iter().map(|w| make_bot_w(geo11(), ws.len(), &spec, *w)).collect();
+                        let mut plus_arr = [0.0f64; Weights::NAMES.len()];
+                        let mut minus_arr = [0.0f64; Weights::NAMES.len()];
+                        for p in 0..k {
+                            let delta = c[p] * deltas[i][p];
+                            plus_arr[p] = (snapshot[p] + delta).clamp(lo[p], hi[p]);
+                            minus_arr[p] = (snapshot[p] - delta).clamp(lo[p], hi[p]);
+                        }
+                        let plus = Weights::of_array(&plus_arr[..k]);
+                        let minus = Weights::of_array(&minus_arr[..k]);
+                        let seat_count = if mode == "duel" { 2 } else { 4 };
+                        let mut seat_weights = [plus; 4];
+                        if flip {
+                            seat_weights[0] = minus;
+                            seat_weights[1] = plus;
+                        } else {
+                            seat_weights[0] = plus;
+                            seat_weights[1] = minus;
+                        }
+                        if seat_count == 4 {
+                            seat_weights[2] = seat_weights[0];
+                            seat_weights[3] = seat_weights[1];
+                        }
+                        let mut bots: Vec<Bot> = seat_weights[..seat_count]
+                            .iter()
+                            .map(|w| make_bot_w(geo11(), seat_count, spec, *w))
+                            .collect();
                         let (w, _) = play_bots(&mut bots, seeds[i]);
                         let r = if w < 0 {
                             0.0
-                        } else if is_plus[w as usize] {
+                        } else if ((w as usize).is_multiple_of(2)) != flip {
                             1.0
                         } else {
                             -1.0
@@ -670,6 +696,7 @@ fn run_reuse(argv: &[String]) -> i32 {
         let mut persistent = Searcher::new(geo11(), n, cfg);
         let mut mv = vec![Dir::Up; n];
         let mut bots: Vec<Bot> = (0..n).map(|_| make_bot_w(geo11(), n, "nodes:20000", cfg.weights)).collect();
+        let mut scratch = SpawnScratch::new(geo11().cells());
 
         while b.alive_count() > 1 && b.turn() < 300 && b.alive(0) {
             let mut fresh_s = Searcher::new(geo11(), n, cfg);
@@ -690,7 +717,7 @@ fn run_reuse(argv: &[String]) -> i32 {
                 }
             }
             b.step(&mv);
-            spawn_food(&mut b, &mut rng);
+            spawn_food(&mut b, &mut rng, &mut scratch);
         }
     }
     println!(
@@ -719,23 +746,21 @@ fn run_depth(argv: &[String]) -> i32 {
     for g in 1..=8 {
         let mut rng = Rand::new(100 + g);
         let mut b = setup(&mut rng, n);
-        let mut sr: Vec<Searcher> = (0..3).map(|_| Searcher::new(geo11(), n, cfg)).collect();
+        let mut persistent = Searcher::new(geo11(), n, cfg);
+        let mut ponder = Searcher::new(geo11(), n, cfg);
         let mut mv = vec![Dir::Up; n];
         let spec = format!("nodes:{nodes}");
         let mut bots: Vec<Bot> = (0..n).map(|_| make_bot_w(geo11(), n, &spec, cfg.weights)).collect();
+        let mut scratch = SpawnScratch::new(geo11().cells());
 
         while b.alive_count() > 1 && b.turn() < 300 && b.alive(0) {
-            let r: Vec<SearchInfo> = (0..3)
-                .map(|i| {
-                    let s = if i == 0 { &mut Searcher::new(geo11(), n, cfg) } else { &mut sr[i] };
-                    s.search(&b, 0, Limits::nodes(nodes))
-                })
-                .collect();
+            let fresh = Searcher::new(geo11(), n, cfg).search(&b, 0, Limits::nodes(nodes));
+            let r = [fresh, persistent.search(&b, 0, Limits::nodes(nodes)), ponder.search(&b, 0, Limits::nodes(nodes))];
             for i in 0..3 {
                 sum[i] += r[i].depth as i64;
             }
             turns += 1;
-            sr[2].search(&b, 0, Limits::nodes(p));
+            ponder.search(&b, 0, Limits::nodes(p));
             mv[0] = r[1].move_dir;
             for s in 1..n {
                 if b.alive(s) {
@@ -743,7 +768,7 @@ fn run_depth(argv: &[String]) -> i32 {
                 }
             }
             b.step(&mv);
-            spawn_food(&mut b, &mut rng);
+            spawn_food(&mut b, &mut rng, &mut scratch);
         }
     }
     let avg = |i: usize| sum[i] as f64 / turns as f64;

@@ -160,32 +160,32 @@ fn incremental_hash_matches_a_from_scratch_hash() {
         if gg % 3 == 0 {
             b.set_hazard_damage(14);
             for _ in 0..20 {
-                b.add_hazard(rng.next_usize(g.cells() as usize) as i32);
+                b.add_hazard(rng.next_usize(g.cells()) as i32);
             }
         }
         for _ in 0..10 {
-            b.set_food(rng.next_usize(g.cells() as usize) as i32, true);
+            b.set_food(rng.next_usize(g.cells()) as i32, true);
         }
         assert_eq!(b.compute_hash(), b.hash());
         let mut moves = vec![Dir::Up; 4];
         while b.alive_count() >= 1 && b.turn() < 200 {
-            for s in 0..4 {
-                moves[s] = Dir::from_index(rng.next_usize(4));
+            for (s, mv) in moves.iter_mut().enumerate().take(4) {
+                *mv = Dir::from_index(rng.next_usize(4));
                 if rng.next_usize(10) > 0 {
                     for _ in 0..3 {
-                        let nb = g.neighbor(b.head(s), moves[s]);
+                        let nb = g.neighbor(b.head(s), *mv);
                         if nb < 0 || b.occupancy(nb) > 0 {
-                            moves[s] = Dir::from_index(rng.next_usize(4));
+                            *mv = Dir::from_index(rng.next_usize(4));
                         }
                     }
                 }
             }
             b.step(&moves);
             if rng.next_usize(100) < 30 {
-                b.set_food(rng.next_usize(g.cells() as usize) as i32, true);
+                b.set_food(rng.next_usize(g.cells()) as i32, true);
             }
             if rng.next_usize(100) < 5 {
-                b.set_food(rng.next_usize(g.cells() as usize) as i32, false);
+                b.set_food(rng.next_usize(g.cells()) as i32, false);
             }
             assert_eq!(b.compute_hash(), b.hash());
             assert_eq!(b.hash(), b.clone_board().hash());

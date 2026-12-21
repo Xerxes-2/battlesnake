@@ -5,15 +5,20 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::Value;
 use snake_engine::*;
 
+fn geo11() -> Arc<Geometry> {
+    static GEO: LazyLock<Arc<Geometry>> = LazyLock::new(|| Arc::new(Geometry::new(11, 11)));
+    GEO.clone()
+}
+
 fn load(path: &Path) -> (Arc<Geometry>, Board, i32, i32) {
     let text = fs::read_to_string(path).unwrap();
     let r: Value = serde_json::from_str(&text).unwrap();
-    let geo = Arc::new(Geometry::new(11, 11));
+    let geo = geo11();
     let mut b = Board::new(geo.clone(), 2);
     let cell = |v: &Value| -> i32 { geo.cell(v[0].as_i64().unwrap() as i32, v[1].as_i64().unwrap() as i32) };
     let mut snakes: Vec<(bool, i32, Vec<i32>)> = r["snakes"]
@@ -154,7 +159,7 @@ pub fn run(argv: &[String]) {
         }
     });
     let lines = lines.lock().unwrap();
-    print!("pos\tlenDiff\tmove\ttoward\tchosen\tworst\tmean\tguess\n");
+    println!("pos\tlenDiff\tmove\ttoward\tchosen\tworst\tmean\tguess");
     for l in lines.iter() {
         print!("{l}");
     }

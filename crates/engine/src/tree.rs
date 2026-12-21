@@ -42,6 +42,7 @@ pub struct SearchConfig {
 }
 
 impl SearchConfig {
+    #[inline]
     pub fn make(w: Weights) -> Self {
         SearchConfig {
             weights: w,
@@ -68,15 +69,19 @@ pub struct Limits {
 }
 
 impl Limits {
+    #[inline]
     pub fn until(stop_at: tick) -> Self {
         Limits { stop_at, nodes: 0, depth: usize::MAX }
     }
+    #[inline]
     pub fn for_ms(t: ms) -> Self {
         Self::until(Time::after(t))
     }
+    #[inline]
     pub fn nodes(n: i64) -> Self {
         Limits { stop_at: Time::never(), nodes: n, depth: usize::MAX }
     }
+    #[inline]
     pub fn depth(d: usize) -> Self {
         Limits { stop_at: Time::never(), nodes: 0, depth: d }
     }
@@ -140,6 +145,7 @@ const SKIP_SIZE: [usize; 20] = [1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 
 const SKIP_PHASE: [usize; 20] = [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 6, 7];
 
 /// Sorts dst[off .. off+n-1] by descending hist[head*4+dir], with `first` (if present) in front.
+#[inline]
 fn order_moves(dst: &mut [Dir], off: usize, n: usize, hist: &[i32], head: i32, first: i32, key: &mut [i32; 4]) {
     for i in 0..n {
         let d = dst[off + i].index() as i32;
@@ -160,6 +166,7 @@ fn order_moves(dst: &mut [Dir], off: usize, n: usize, hist: &[i32], head: i32, f
 }
 
 /// A cell is blocked next turn if a body segment will still be there: anything except a tail that is about to move.
+#[inline]
 fn blocked(b: &Board, c: i32) -> bool {
     let o = b.occupancy(c);
     if o == 0 {
@@ -178,6 +185,7 @@ fn blocked(b: &Board, c: i32) -> bool {
 }
 
 /// Writes snake s's candidate moves into dst[off..] and returns how many.
+#[inline]
 fn gen_moves(geo: &Geometry, b: &Board, s: usize, dst: &mut [Dir], off: usize) -> usize {
     let h = b.head(s);
     let mut k = 0usize;
@@ -204,25 +212,26 @@ fn gen_moves(geo: &Geometry, b: &Board, s: usize, dst: &mut [Dir], off: usize) -
 }
 
 /// Move for a snake that is not searched: the safe move whose target has the most open neighbours.
+#[inline]
 fn default_move(geo: &Geometry, b: &Board, s: usize) -> Dir {
     let mut tmp = [Dir::Up; 4];
     let n = gen_moves(geo, b, s, &mut tmp, 0);
     let h = b.head(s);
     let mut best = tmp[0];
     let mut best_free = -1;
-    for i in 0..n {
-        let t = geo.neighbor(h, tmp[i]);
+    for &d in tmp.iter().take(n) {
+        let t = geo.neighbor(h, d);
         if t >= 0 {
             let mut free = 0;
-            for d in Dir::ALL {
-                let nb = geo.neighbor(t, d);
+            for nb_dir in Dir::ALL {
+                let nb = geo.neighbor(t, nb_dir);
                 if nb >= 0 && !blocked(b, nb) {
                     free += 1;
                 }
             }
             if free > best_free {
                 best_free = free;
-                best = tmp[i];
+                best = d;
             }
         }
     }
@@ -232,6 +241,7 @@ fn default_move(geo: &Geometry, b: &Board, s: usize) -> Dir {
 /// Iterative-deepening paranoid alpha-beta over simultaneous moves.
 pub struct Searcher {
     geo: Arc<Geometry>,
+    max_snakes: usize,
     weights: Weights,
     ordering: bool,
     use_scores: bool,
@@ -246,13 +256,13 @@ pub struct Searcher {
     helper: usize,
     territory: Territory,
     boards: Vec<Board>,
-    moves: Vec<Vec<Dir>>,
+    moves: Vec<Dir>,
     my_moves: Vec<[Dir; 4]>,
-    adv: Vec<Vec<usize>>,
-    adv_moves: Vec<Vec<Dir>>,
-    adv_count: Vec<Vec<usize>>,
-    odo: Vec<Vec<usize>>,
-    refute: Vec<Vec<usize>>,
+    adv: Vec<usize>,
+    adv_moves: Vec<Dir>,
+    adv_count: Vec<usize>,
+    odo: Vec<usize>,
+    refute: Vec<usize>,
     root_score: [f64; 4],
     root_pen: [f64; 4],
     own_table: bool,
@@ -293,16 +303,17 @@ impl Searcher {
         Searcher {
             territory: Territory::new(geo.clone(), max_snakes),
             boards: (0..nply).map(|_| Board::new(geo.clone(), max_snakes)).collect(),
-            moves: (0..MAX_PLY + 1).map(|_| vec![Dir::Up; max_snakes]).collect(),
+            moves: vec![Dir::Up; (MAX_PLY + 1) * max_snakes],
             my_moves: (0..MAX_PLY + 1).map(|_| [Dir::Up; 4]).collect(),
-            adv: (0..MAX_PLY + 1).map(|_| vec![0usize; max_snakes]).collect(),
-            adv_moves: (0..MAX_PLY + 1).map(|_| vec![Dir::Up; max_snakes * 4]).collect(),
-            adv_count: (0..MAX_PLY + 1).map(|_| vec![0usize; max_snakes]).collect(),
-            odo: (0..MAX_PLY + 1).map(|_| vec![0usize; max_snakes]).collect(),
-            refute: (0..MAX_PLY + 1).map(|_| vec![0usize; max_snakes]).collect(),
+            adv: vec![0usize; (MAX_PLY + 1) * max_snakes],
+            adv_moves: vec![Dir::Up; (MAX_PLY + 1) * max_snakes * 4],
+            adv_count: vec![0usize; (MAX_PLY + 1) * max_snakes],
+            odo: vec![0usize; (MAX_PLY + 1) * max_snakes],
+            refute: vec![0usize; (MAX_PLY + 1) * max_snakes],
             root_score: [0.0; 4],
             root_pen: [0.0; 4],
             geo,
+            max_snakes,
             weights,
             ordering: config.ordering,
             use_scores: config.use_scores,
@@ -389,6 +400,9 @@ impl Searcher {
             gen_moves(&self.geo, &self.boards[ply], self.me, &mut self.my_moves[ply], 0)
         };
         let my_head0 = self.boards[ply].head(self.me);
+        let ms = self.max_snakes;
+        let row = ply * ms;
+        let am_row = row * 4;
         let mut hash = 0u64;
         let mut slot = 0usize;
 
@@ -465,16 +479,16 @@ impl Searcher {
                 if (!self.relaxed || s as i32 == nearest || (self.relax_near && dist <= 2))
                     && ((self.sound_proofs && opps == 1) || dist <= 2 * depth as i32)
                 {
-                    self.adv[ply][na] = s;
-                    let ac = gen_moves(&self.geo, &self.boards[ply], s, &mut self.adv_moves[ply], na * 4);
-                    self.adv_count[ply][na] = ac;
+                    self.adv[row + na] = s;
+                    let ac = gen_moves(&self.geo, &self.boards[ply], s, &mut self.adv_moves[am_row..], na * 4);
+                    self.adv_count[row + na] = ac;
                     if self.ordering && ac > 1 {
-                        order_moves(&mut self.adv_moves[ply], na * 4, ac, &self.hist_opp, h, -1, &mut self.key);
+                        order_moves(&mut self.adv_moves[am_row..], na * 4, ac, &self.hist_opp, h, -1, &mut self.key);
                     }
                     na += 1;
                 } else {
                     let d = default_move(&self.geo, &self.boards[ply], s);
-                    self.moves[ply][s] = d;
+                    self.moves[row + s] = d;
                     simplified = true;
                 }
             }
@@ -486,7 +500,7 @@ impl Searcher {
 
         while i < nm && !self.aborted {
             let dir_i = self.my_moves[ply][i];
-            self.moves[ply][self.me] = dir_i;
+            self.moves[row + self.me] = dir_i;
             let pen = if ply == 0 { self.root_pen[dir_i.index()] } else { 0.0 };
             let a0 = alpha.max(best);
             let a = if self.guard_proven || a0.abs() < WIN / 2.0 { a0 + pen } else { a0 };
@@ -497,14 +511,14 @@ impl Searcher {
             while pass {
                 let cap = if scout { a.next_up() } else { beta };
                 worst = f64::INFINITY;
-                self.odo[ply][..na].fill(0);
+                self.odo[row..row + na].fill(0);
                 let mut fin = false;
 
                 while !fin {
                     for j in 0..na {
-                        let s = self.adv[ply][j];
-                        let d = self.adv_moves[ply][j * 4 + self.odo[ply][j]];
-                        self.moves[ply][s] = d;
+                        let s = self.adv[row + j];
+                        let d = self.adv_moves[am_row + j * 4 + self.odo[row + j]];
+                        self.moves[row + s] = d;
                     }
 
                     let (child_alive_me, child_alive_count, child_num_snakes) = {
@@ -512,7 +526,7 @@ impl Searcher {
                         let parent = &left[ply];
                         let child = &mut right[0];
                         child.copy_from(parent);
-                        child.step(&self.moves[ply]);
+                        child.step(&self.moves[row..row + ms]);
                         (child.alive(self.me), child.alive_count(), child.num_snakes())
                     };
                     self.nodes += 1;
@@ -532,15 +546,15 @@ impl Searcher {
                     if v < worst {
                         worst = v;
                         for j in 0..na {
-                            self.refute[ply][j] = self.odo[ply][j];
+                            self.refute[row + j] = self.odo[row + j];
                         }
                     }
 
                     if worst <= a || self.aborted {
                         if self.ordering && !self.aborted && depth > 1 {
                             for j in 0..na {
-                                let s = self.adv[ply][j];
-                                let i4 = (self.boards[ply].head(s) as usize) * 4 + self.moves[ply][s].index();
+                                let s = self.adv[row + j];
+                                let i4 = (self.boards[ply].head(s) as usize) * 4 + self.moves[row + s].index();
                                 self.hist_opp[i4] += (depth * depth) as i32;
                             }
                         }
@@ -549,9 +563,9 @@ impl Searcher {
                         let mut j = 0usize;
                         let mut carry = true;
                         while carry && j < na {
-                            self.odo[ply][j] += 1;
-                            if self.odo[ply][j] == self.adv_count[ply][j] {
-                                self.odo[ply][j] = 0;
+                            self.odo[row + j] += 1;
+                            if self.odo[row + j] == self.adv_count[row + j] {
+                                self.odo[row + j] = 0;
                                 j += 1;
                             } else {
                                 carry = false;
@@ -573,9 +587,9 @@ impl Searcher {
             // The reply that hurt this move most is tried first against the next one (killer-style)
             if self.refutation && !self.aborted {
                 for j in 0..na {
-                    let k = self.refute[ply][j];
+                    let k = self.refute[row + j];
                     if k > 0 {
-                        let am = &mut self.adv_moves[ply];
+                        let am = &mut self.adv_moves[am_row..];
                         let m = am[j * 4 + k];
                         for t in (1..=k).rev() {
                             am[j * 4 + t] = am[j * 4 + t - 1];
@@ -670,9 +684,7 @@ impl Searcher {
             if skip {
                 depth += 1;
             } else {
-                for i in 0..nm {
-                    self.root_score[i] = f64::NEG_INFINITY;
-                }
+                self.root_score[..nm].fill(f64::NEG_INFINITY);
                 let v = self.max_node(0, depth, f64::NEG_INFINITY, f64::INFINITY, nm);
 
                 let mut bi: i32 = -1;

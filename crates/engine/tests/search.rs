@@ -16,12 +16,12 @@ fn positions(seed: u64, count: usize) -> Vec<Board> {
         b.set_food(g.cell(5, 5), true);
         let mut moves = vec![Dir::Up; 4];
         while b.alive_count() >= 2 && b.turn() < 80 && res.len() < count {
-            for s in 0..4 {
-                moves[s] = Dir::from_index(rng.next_usize(4));
+            for (s, mv) in moves.iter_mut().enumerate().take(4) {
+                *mv = Dir::from_index(rng.next_usize(4));
                 for _ in 0..4 {
-                    let nb = g.neighbor(b.head(s), moves[s]);
+                    let nb = g.neighbor(b.head(s), *mv);
                     if nb < 0 || b.occupancy(nb) > 0 {
-                        moves[s] = Dir::from_index(rng.next_usize(4));
+                        *mv = Dir::from_index(rng.next_usize(4));
                     }
                 }
             }

@@ -81,9 +81,8 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-fn sweep() {
+fn sweep(sessions: &mut HashMap<String, Arc<GameSession>>) {
     let now = now_ms();
-    let mut sessions = SESSIONS.lock().unwrap();
     sessions.retain(|_, s| now - s.last_used.load(Ordering::Relaxed) <= 10 * 60 * 1000);
 }
 
@@ -105,16 +104,11 @@ impl Drop for ActiveGuard {
 /// other running searches.
 pub fn search(game_id: &str, b: &Board, me: usize, stop_at: i64) -> SearchInfo {
     let w = weights_for(game_id, b.max_snakes());
-    {
-        let sessions = SESSIONS.lock().unwrap();
-        if sessions.len() > 64 {
-            drop(sessions);
-            sweep();
-        }
-    }
-
     let session = {
         let mut sessions = SESSIONS.lock().unwrap();
+        if sessions.len() > 64 {
+            sweep(&mut sessions);
+        }
         sessions.entry(game_id.to_string()).or_insert_with(|| Arc::new(GameSession::new())).clone()
     };
     session.last_used.store(now_ms(), Ordering::Relaxed);

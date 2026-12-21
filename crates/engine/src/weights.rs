@@ -41,6 +41,7 @@ impl Weights {
     ];
 
     /// Flat view in `NAMES` order, for tuners that perturb weights generically.
+    #[inline]
     pub fn to_array(&self) -> [f64; 15] {
         [
             self.area,
@@ -62,6 +63,7 @@ impl Weights {
     }
 
     /// Inverse of `to_array`. Shorter arrays (files from before trapRatio / noFoodDist) leave those at 1 / 0.
+    #[inline]
     pub fn of_array(v: &[f64]) -> Self {
         Weights {
             area: v[0],
@@ -83,8 +85,26 @@ impl Weights {
     }
 
     /// The hand-picked starting point.
+    #[inline]
     pub fn defaults() -> Self {
-        Self::of_array(&[10.0, 4.0, 30.0, 4.0, 50.0, 5000.0, 30.0, 10.0, 30.0, 8.0, 4.0, 1.0, 2.0, 1.0])
+        const DEFAULTS: Weights = Weights {
+            area: 10.0,
+            opp_area: 4.0,
+            len: 30.0,
+            len_cap: 4.0,
+            trapped: 50.0,
+            starve: 5000.0,
+            no_food_hp: 30.0,
+            no_food: 10.0,
+            hungry_hp: 30.0,
+            food_hungry: 8.0,
+            food_behind: 4.0,
+            food_ahead: 1.0,
+            lead_len: 2.0,
+            trap_ratio: 1.0,
+            no_food_dist: 0.0,
+        };
+        DEFAULTS
     }
 
     /// `text` ("name=value,name=value", one per line also works) applied over `basis`. Unknown names are an error.
@@ -123,54 +143,105 @@ impl Weights {
             .join(",")
     }
 
+    const fn with_trap_ratio(mut w: Weights, v: f64) -> Weights {
+        w.trap_ratio = v;
+        w
+    }
+
+    const fn with_len_cap_food_ahead(mut w: Weights, len_cap: f64, food_ahead: f64) -> Weights {
+        w.len_cap = len_cap;
+        w.food_ahead = food_ahead;
+        w
+    }
+
+    const fn with_trapped(mut w: Weights, v: f64) -> Weights {
+        w.trapped = v;
+        w
+    }
+
+    const fn with_no_food_dist(mut w: Weights, v: f64) -> Weights {
+        w.no_food_dist = v;
+        w
+    }
+
     /// Tuned by `Arena tune --mode duel --nodes 5000` (SPSA, ~19k games), then refined at `--nodes 30000`
     /// (100 iters x 32 pairs, ~6.4k games; SPRT vs the 5k weights at 30k nodes: +35 elo [+12, +59]);
     /// copy of tune/weights-duel-30k.txt.
-    fn duel_spsa() -> Self {
-        Self::parse(
-            "area=1.973,oppArea=1.681,len=100.778,lenCap=5.506,trapped=32.391,starve=2854.777,noFoodHp=28.094,noFood=9.887,hungryHp=49.46,foodHungry=7.999,foodBehind=3.469,foodAhead=0.118,leadLen=1.259",
-        )
-        .unwrap()
-    }
+    const DUEL_SPSA: Weights = Weights {
+        area: 1.973,
+        opp_area: 1.681,
+        len: 100.778,
+        len_cap: 5.506,
+        trapped: 32.391,
+        starve: 2854.777,
+        no_food_hp: 28.094,
+        no_food: 9.887,
+        hungry_hp: 49.46,
+        food_hungry: 7.999,
+        food_behind: 3.469,
+        food_ahead: 0.118,
+        lead_len: 1.259,
+        trap_ratio: 1.0,
+        no_food_dist: 0.0,
+    };
 
     /// trapRatio 1 -> 3 (0.7.5): on 570 ladder duels, territory under twice the length was the strongest
     /// predictor of the result beyond the evaluation; self-play +159 elo vs trapRatio 1.
+    #[inline]
     pub fn duel_prev() -> Self {
-        let mut w = Self::duel_spsa();
-        w.trap_ratio = 3.0;
-        w
+        const DUEL_PREV: Weights = Weights::with_trap_ratio(Weights::DUEL_SPSA, 3.0);
+        DUEL_PREV
     }
 
     /// lenCap 5.5 -> 12, foodAhead 0.12 -> 1 (0.7.7).
+    #[inline]
     pub fn duel() -> Self {
-        let mut w = Self::duel_prev();
-        w.len_cap = 12.0;
-        w.food_ahead = 1.0;
-        w
+        const DUEL: Weights = Weights::with_len_cap_food_ahead(Weights::duel_prev_const(), 12.0, 1.0);
+        DUEL
     }
 
-    fn standard_spsa() -> Self {
-        Self::parse(
-            "area=2.616,oppArea=0.599,len=60.101,lenCap=5.895,trapped=1.078,starve=5854.651,noFoodHp=23.906,noFood=10.768,hungryHp=27.447,foodHungry=9.451,foodBehind=2.741,foodAhead=2.194,leadLen=3.089",
-        )
-        .unwrap()
+    const fn duel_prev_const() -> Weights {
+        Self::with_trap_ratio(Self::DUEL_SPSA, 3.0)
     }
+
+    const STANDARD_SPSA: Weights = Weights {
+        area: 2.616,
+        opp_area: 0.599,
+        len: 60.101,
+        len_cap: 5.895,
+        trapped: 1.078,
+        starve: 5854.651,
+        no_food_hp: 23.906,
+        no_food: 10.768,
+        hungry_hp: 27.447,
+        food_hungry: 9.451,
+        food_behind: 2.741,
+        food_ahead: 2.194,
+        lead_len: 3.089,
+        trap_ratio: 1.0,
+        no_food_dist: 0.0,
+    };
 
     /// trapped 1.08 -> 10 (0.7.4-0.7.6).
+    #[inline]
     pub fn standard_prev() -> Self {
-        let mut w = Self::standard_spsa();
-        w.trapped = 10.0;
-        w
+        const STANDARD_PREV: Weights = Weights::with_trapped(Weights::STANDARD_SPSA, 10.0);
+        STANDARD_PREV
     }
 
     /// noFoodDist 0 -> 10 (0.7.7).
+    #[inline]
     pub fn standard() -> Self {
-        let mut w = Self::standard_prev();
-        w.no_food_dist = 10.0;
-        w
+        const STANDARD: Weights = Weights::with_no_food_dist(Weights::standard_prev_const(), 10.0);
+        STANDARD
+    }
+
+    const fn standard_prev_const() -> Weights {
+        Self::with_trapped(Self::STANDARD_SPSA, 10.0)
     }
 
     /// The shipped weights for a game with this many snakes.
+    #[inline]
     pub fn for_snakes(n: usize) -> Self {
         if n == 2 { Self::duel() } else { Self::standard() }
     }

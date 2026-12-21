@@ -7,3 +7,4 @@ authors.workspace = true
 [dependencies]
 snake-engine = { path = "../engine" }
 serde_json.workspace = true
+rayon.workspace = true

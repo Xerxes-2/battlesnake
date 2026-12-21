@@ -13,6 +13,7 @@ pub enum Dir {
 impl Dir {
     pub const ALL: [Dir; 4] = [Dir::Up, Dir::Down, Dir::Left, Dir::Right];
 
+    #[inline]
     pub fn from_index(i: usize) -> Dir {
         match i & 3 {
             0 => Dir::Up,
@@ -22,10 +23,12 @@ impl Dir {
         }
     }
 
+    #[inline]
     pub fn index(self) -> usize {
         self as usize
     }
 
+    #[inline]
     pub fn to_api(self) -> &'static str {
         match self {
             Dir::Up => "up",
@@ -137,26 +140,32 @@ impl Geometry {
         Geometry { width, height, cells, nbr, z_head, z_body, z_hp, z_len, z_food, z_haz }
     }
 
+    #[inline]
     pub fn width(&self) -> i32 {
         self.width
     }
 
+    #[inline]
     pub fn height(&self) -> i32 {
         self.height
     }
 
+    #[inline]
     pub fn cells(&self) -> usize {
         self.cells
     }
 
+    #[inline]
     pub fn cell(&self, x: i32, y: i32) -> i32 {
         y * self.width + x
     }
 
+    #[inline]
     pub fn x(&self, c: i32) -> i32 {
         c % self.width
     }
 
+    #[inline]
     pub fn y(&self, c: i32) -> i32 {
         c / self.width
     }
@@ -205,16 +214,16 @@ pub struct Board {
     max_snakes: usize,
     ring_size: usize,
     ring_mask: usize,
-    health: Vec<i32>,
-    length: Vec<usize>,
-    head_pos: Vec<usize>,
-    alive: Vec<bool>,
-    ring: Vec<i32>,
-    food: Vec<bool>,
-    hazard: Vec<u8>,
-    occ: Vec<u8>,
-    new_head: Vec<i32>,
-    elim: Vec<bool>,
+    health: Box<[i32]>,
+    length: Box<[usize]>,
+    head_pos: Box<[usize]>,
+    alive: Box<[bool]>,
+    ring: Box<[i32]>,
+    food: Box<[bool]>,
+    hazard: Box<[u8]>,
+    occ: Box<[u8]>,
+    new_head: Box<[i32]>,
+    elim: Box<[bool]>,
     num_snakes: usize,
     turn: i32,
     hazard_damage: i32,
@@ -239,16 +248,16 @@ impl Board {
             max_snakes,
             ring_size,
             ring_mask,
-            health: vec![0; max_snakes],
-            length: vec![0; max_snakes],
-            head_pos: vec![0; max_snakes],
-            alive: vec![false; max_snakes],
-            ring: vec![0; max_snakes * ring_size],
-            food: vec![false; cells],
-            hazard: vec![0; cells],
-            occ: vec![0; cells],
-            new_head: vec![0; max_snakes],
-            elim: vec![false; max_snakes],
+            health: vec![0; max_snakes].into_boxed_slice(),
+            length: vec![0; max_snakes].into_boxed_slice(),
+            head_pos: vec![0; max_snakes].into_boxed_slice(),
+            alive: vec![false; max_snakes].into_boxed_slice(),
+            ring: vec![0; max_snakes * ring_size].into_boxed_slice(),
+            food: vec![false; cells].into_boxed_slice(),
+            hazard: vec![0; cells].into_boxed_slice(),
+            occ: vec![0; cells].into_boxed_slice(),
+            new_head: vec![0; max_snakes].into_boxed_slice(),
+            elim: vec![false; max_snakes].into_boxed_slice(),
             num_snakes: 0,
             turn: 0,
             hazard_damage: 0,
@@ -261,57 +270,95 @@ impl Board {
         }
     }
 
+    #[inline]
     pub(crate) fn head_pos_arr(&self) -> &[usize] {
         &self.head_pos
     }
+    /// Resets the board to an empty state, keeping all allocated buffers for reuse.
+    pub fn reset(&mut self) {
+        self.num_snakes = 0;
+        self.turn = 0;
+        self.hazard_damage = 0;
+        self.has_hazard = false;
+        self.hash = 0;
+        self.occ_lo = 0;
+        self.occ_hi = 0;
+        self.food_lo = 0;
+        self.food_hi = 0;
+        self.health.fill(0);
+        self.length.fill(0);
+        self.head_pos.fill(0);
+        self.alive.fill(false);
+        self.ring.fill(0);
+        self.food.fill(false);
+        self.hazard.fill(0);
+        self.occ.fill(0);
+        self.new_head.fill(0);
+        self.elim.fill(false);
+    }
+
+    #[inline]
     pub(crate) fn ring_arr(&self) -> &[i32] {
         &self.ring
     }
+    #[inline]
     pub(crate) fn ring_size(&self) -> usize {
         self.ring_size
     }
 
+    #[inline]
     pub fn geometry(&self) -> &Arc<Geometry> {
         &self.geo
     }
 
+    #[inline]
     pub fn max_snakes(&self) -> usize {
         self.max_snakes
     }
 
+    #[inline]
     pub fn num_snakes(&self) -> usize {
         self.num_snakes
     }
 
+    #[inline]
     pub fn turn(&self) -> i32 {
         self.turn
     }
 
+    #[inline]
     pub fn set_turn(&mut self, v: i32) {
         self.turn = v;
     }
 
+    #[inline]
     pub fn hazard_damage(&self) -> i32 {
         self.hazard_damage
     }
 
+    #[inline]
     pub fn set_hazard_damage(&mut self, v: i32) {
         self.hazard_damage = v;
     }
 
+    #[inline]
     pub fn hash(&self) -> u64 {
         self.hash
     }
 
+    #[inline]
     pub fn occ_lo(&self) -> u64 {
         self.occ_lo
     }
+    #[inline]
     pub fn occ_hi(&self) -> u64 {
         self.occ_hi
     }
+    #[inline]
     pub fn food_lo(&self) -> u64 {
         self.food_lo
     }
+    #[inline]
     pub fn food_hi(&self) -> u64 {
         self.food_hi
     }
@@ -512,7 +559,6 @@ impl Board {
     /// are ignored.
     pub fn step(&mut self, moves: &[Dir]) {
         let n = self.num_snakes;
-        let cells = self.geo.cells();
         self.turn += 1;
 
         // 1. Move: push the new head, pop the tail
@@ -617,6 +663,5 @@ impl Board {
                 self.hash ^= self.geo.z_stats(s, self.health[s], self.length[s]);
             }
         }
-        let _ = cells;
     }
 }

@@ -36,12 +36,12 @@ fn bitboard_voronoi_matches_the_scalar_one() {
         b.set_food(g.cell(5, 5), true);
         let mut moves = vec![Dir::Up; 4];
         while b.alive_count() >= 2 && b.turn() < 150 {
-            for s in 0..4 {
-                moves[s] = Dir::from_index(rng.next_usize(4));
+            for (s, mv) in moves.iter_mut().enumerate().take(4) {
+                *mv = Dir::from_index(rng.next_usize(4));
                 for _ in 0..3 {
-                    let nb = g.neighbor(b.head(s), moves[s]);
+                    let nb = g.neighbor(b.head(s), *mv);
                     if nb < 0 || (b.occupancy(nb) > 0 && b.alive(s)) {
-                        moves[s] = Dir::from_index(rng.next_usize(4));
+                        *mv = Dir::from_index(rng.next_usize(4));
                     }
                 }
             }

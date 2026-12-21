@@ -18,6 +18,7 @@ serde_json = "1"
 axum = { version = "0.8", default-features = false, features = ["json"] }
 compio = { version = "0.19", features = ["macros"] }
 cyper-axum = "0.9"
+rayon = "1"
 
 [profile.release]
 lto = "thin"
