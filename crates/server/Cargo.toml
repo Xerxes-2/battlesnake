@@ -11,3 +11,4 @@ serde_json.workspace = true
 axum.workspace = true
 compio.workspace = true
 cyper-axum.workspace = true
+anyhow.workspace = true

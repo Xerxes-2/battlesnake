@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use anyhow::Result;
 use serde::Deserialize;
 use snake_engine::*;
 
@@ -33,9 +34,9 @@ struct ProbeSnake {
     body: Vec<[i32; 2]>,
 }
 
-fn load(path: &Path) -> (Arc<Geometry>, Board, i32, i32) {
-    let text = fs::read_to_string(path).unwrap();
-    let p: Position = serde_json::from_str(&text).unwrap();
+fn load(path: &Path) -> Result<(Arc<Geometry>, Board, i32, i32)> {
+    let text = fs::read_to_string(path)?;
+    let p: Position = serde_json::from_str(&text)?;
     let geo = geo11();
     let mut b = Board::new(geo.clone(), 2);
     let mut snakes = p.snakes;
@@ -49,7 +50,7 @@ fn load(path: &Path) -> (Arc<Geometry>, Board, i32, i32) {
     }
     b.set_turn(p.turn);
     let target = geo.cell(p.target[0], p.target[1]);
-    (geo, b, target, p.len_diff)
+    Ok((geo, b, target, p.len_diff))
 }
 
 /// BFS distance from start to target through cells not occupied by bodies (tails excluded); 99 = unreachable.
@@ -84,23 +85,22 @@ fn manhattan(geo: &Geometry, a: i32, b: i32) -> i32 {
     (geo.x(a) - geo.x(b)).abs() + (geo.y(a) - geo.y(b)).abs()
 }
 
-pub fn run(argv: &[String]) {
-    let dir = &argv[1];
-    let nodes: i64 = argv[2].parse().unwrap();
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap()
+pub fn run(dir: &str, nodes: i64) -> Result<()> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().map(|x| x == "json").unwrap_or(false))
         .collect();
     files.sort();
     let n = files.len();
     let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![String::new(); n]));
+    let error: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
     let next = Arc::new(AtomicUsize::new(0));
     let threads = 16usize.min(n.max(1));
     std::thread::scope(|scope| {
         for _ in 0..threads {
             let files = &files;
             let lines = lines.clone();
+            let error = error.clone();
             let next = next.clone();
             scope.spawn(move || {
                 loop {
@@ -109,64 +109,79 @@ pub fn run(argv: &[String]) {
                         break;
                     }
                     let path = &files[i];
-                    let (geo, b, target, len_diff) = load(path);
-                    let cfg = SearchConfig::make(Weights::duel());
-                    let mut root_s = Searcher::new(geo.clone(), 2, cfg);
-                    let root = root_s.search(&b, 0, Limits::nodes(nodes * 8));
-                    let mut sr = Searcher::new(geo.clone(), 2, cfg);
-                    let mut child = Board::new(geo.clone(), 2);
-                    let d0 = dist(&geo, &b, b.head(0), target);
-                    let mut sb = String::new();
-                    for m in Dir::ALL {
-                        let h1 = geo.neighbor(b.head(0), m);
-                        if h1 >= 0 && (b.length(0) < 2 || h1 != b.body(0, 1)) {
-                            let mut vals: Vec<f64> = Vec::new();
-                            let mut worst_reply = Dir::Up;
-                            for o in Dir::ALL {
-                                let oh = geo.neighbor(b.head(1), o);
-                                if oh >= 0 && oh != b.body(1, 1) {
-                                    child.copy_from(&b);
-                                    child.step(&[m, o]);
-                                    let v = if !child.alive(0) {
-                                        -1e6
-                                    } else if !child.alive(1) {
-                                        1e6
-                                    } else {
-                                        sr.search(&child, 0, Limits::nodes(nodes)).score
-                                    };
-                                    if vals.is_empty() || v < vals.iter().copied().fold(f64::INFINITY, f64::min) {
-                                        worst_reply = o;
+                    let result = (|| -> Result<String> {
+                        let (geo, b, target, len_diff) = load(path)?;
+                        let cfg = SearchConfig::make(Weights::duel());
+                        let mut root_s = Searcher::new(geo.clone(), 2, cfg);
+                        let root = root_s.search(&b, 0, Limits::nodes(nodes * 8));
+                        let mut sr = Searcher::new(geo.clone(), 2, cfg);
+                        let mut child = Board::new(geo.clone(), 2);
+                        let d0 = dist(&geo, &b, b.head(0), target);
+                        let mut sb = String::new();
+                        for m in Dir::ALL {
+                            let h1 = geo.neighbor(b.head(0), m);
+                            if h1 >= 0 && (b.length(0) < 2 || h1 != b.body(0, 1)) {
+                                let mut vals: Vec<f64> = Vec::new();
+                                let mut worst_reply = Dir::Up;
+                                for o in Dir::ALL {
+                                    let oh = geo.neighbor(b.head(1), o);
+                                    if oh >= 0 && oh != b.body(1, 1) {
+                                        child.copy_from(&b);
+                                        child.step(&[m, o]);
+                                        let v = if !child.alive(0) {
+                                            -1e6
+                                        } else if !child.alive(1) {
+                                            1e6
+                                        } else {
+                                            sr.search(&child, 0, Limits::nodes(nodes)).score
+                                        };
+                                        if vals.is_empty() || v < vals.iter().copied().fold(f64::INFINITY, f64::min) {
+                                            worst_reply = o;
+                                        }
+                                        vals.push(v);
                                     }
-                                    vals.push(v);
                                 }
+                                let toward = dist(&geo, &b, h1, target) < d0 || h1 == target;
+                                let guess = manhattan(&geo, geo.neighbor(b.head(1), worst_reply), h1) <= 1;
+                                let worst = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                                let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+                                let name = path.file_name().unwrap().to_string_lossy();
+                                let stem = name.rsplit_once('.').map(|x| x.0).unwrap_or(&name);
+                                sb.push_str(&format!(
+                                    "{}\t{}\t{:?}\t{}\t{}\t{:.0}\t{:.0}\t{}\n",
+                                    stem,
+                                    len_diff,
+                                    m,
+                                    toward,
+                                    m == root.move_dir,
+                                    worst,
+                                    mean,
+                                    guess
+                                ));
                             }
-                            let toward = dist(&geo, &b, h1, target) < d0 || h1 == target;
-                            let guess = manhattan(&geo, geo.neighbor(b.head(1), worst_reply), h1) <= 1;
-                            let worst = vals.iter().copied().fold(f64::INFINITY, f64::min);
-                            let mean = vals.iter().sum::<f64>() / vals.len() as f64;
-                            let name = path.file_name().unwrap().to_string_lossy();
-                            let stem = name.rsplit_once('.').map(|x| x.0).unwrap_or(&name);
-                            sb.push_str(&format!(
-                                "{}\t{}\t{:?}\t{}\t{}\t{:.0}\t{:.0}\t{}\n",
-                                stem,
-                                len_diff,
-                                m,
-                                toward,
-                                m == root.move_dir,
-                                worst,
-                                mean,
-                                guess
-                            ));
+                        }
+                        Ok(sb)
+                    })();
+                    match result {
+                        Ok(sb) => lines.lock().unwrap()[i] = sb,
+                        Err(e) => {
+                            let mut slot = error.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some(e);
+                            }
                         }
                     }
-                    lines.lock().unwrap()[i] = sb;
                 }
             });
         }
     });
+    if let Some(e) = error.lock().unwrap().take() {
+        return Err(e);
+    }
     let lines = lines.lock().unwrap();
     println!("pos\tlenDiff\tmove\ttoward\tchosen\tworst\tmean\tguess");
     for l in lines.iter() {
         print!("{l}");
     }
+    Ok(())
 }

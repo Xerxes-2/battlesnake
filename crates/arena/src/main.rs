@@ -7,7 +7,116 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand};
 use snake_engine::*;
+
+#[derive(Parser)]
+#[command(name = "snake-arena", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Self-play match with SPRT
+    Match(MatchArgs),
+    /// SPSA weight tuning
+    Tune(TuneArgs),
+    /// Search table reuse diagnostic
+    Reuse(ReuseArgs),
+    /// Average depth diagnostic
+    Depth(DepthArgs),
+    /// Texel weight fitting on saved ladder games
+    Texel(TexelArgs),
+    /// Dump candidate evaluation features
+    Features(FeaturesArgs),
+    /// Probe worst/mean opponent replies for saved positions
+    Probe(ProbeArgs),
+}
+
+#[derive(Args)]
+struct MatchArgs {
+    bot_a: String,
+    bot_b: String,
+    #[arg(long, default_value = "duel")]
+    mode: String,
+    #[arg(long)]
+    fixed: bool,
+    #[arg(long)]
+    games: Option<i32>,
+    #[arg(long)]
+    par: Option<usize>,
+    #[arg(long, default_value_t = 1)]
+    seed: i32,
+    #[arg(long, default_value = "0,20")]
+    sprt: String,
+    #[arg(long, default_value_t = 0.0)]
+    timeout: f64,
+}
+
+#[derive(Args)]
+struct TuneArgs {
+    #[arg(long, default_value = "duel")]
+    mode: String,
+    #[arg(long, default_value = "3000")]
+    nodes: String,
+    #[arg(long, default_value_t = 200)]
+    iters: i32,
+    #[arg(long, default_value_t = 64)]
+    batch: usize,
+    #[arg(long)]
+    par: Option<usize>,
+    #[arg(long)]
+    out: Option<String>,
+    #[arg(long, default_value = "")]
+    from: String,
+    #[arg(long, default_value_t = 0.4)]
+    lr: f64,
+    #[arg(long, default_value_t = 7)]
+    seed: i32,
+}
+
+#[derive(Args)]
+struct ReuseArgs {
+    #[arg(long, default_value = "duel")]
+    mode: String,
+    #[arg(long, default_value_t = 7)]
+    depth: usize,
+    #[arg(long)]
+    ponder: bool,
+}
+
+#[derive(Args)]
+struct DepthArgs {
+    #[arg(long, default_value = "duel")]
+    mode: String,
+    #[arg(long, default_value_t = 30000)]
+    nodes: i64,
+    #[arg(long, default_value_t = 18000)]
+    ponder: i64,
+}
+
+#[derive(Args)]
+struct TexelArgs {
+    dir: String,
+    mode: String,
+    weights: Option<String>,
+}
+
+#[derive(Args)]
+struct FeaturesArgs {
+    dir: String,
+    mode: String,
+    out: String,
+}
+
+#[derive(Args)]
+struct ProbeArgs {
+    dir: String,
+    nodes: i64,
+}
 
 /// Local self-play on the official standard map rules. See the original module docs for bot spec syntax.
 type Bot = Box<dyn FnMut(&Board, usize) -> Dir>;
@@ -38,8 +147,12 @@ fn read_text(s: &str) -> String {
 }
 
 /// A weights spec (name=value pairs or a file) over the defaults.
-fn parse_weights(s: &str) -> Weights {
-    Weights::parse(&read_text(s)).unwrap_or_else(|e| panic!("{e}"))
+fn parse_weights(s: &str) -> Result<Weights> {
+    Weights::parse(&read_text(s)).map_err(anyhow::Error::msg)
+}
+
+fn default_par() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 
 fn searcher_bot(
@@ -285,15 +398,6 @@ fn play_bots(bots: &mut [Bot], seed: i32) -> (i32, i32) {
     (winner, b.turn())
 }
 
-fn opt(argv: &[String], name: &str, dflt: &str) -> String {
-    if let Some(i) = argv.iter().position(|a| a == name)
-        && i + 1 < argv.len()
-    {
-        return argv[i + 1].clone();
-    }
-    dflt.to_string()
-}
-
 fn elo_to_score(e: f64) -> f64 {
     1.0 / (1.0 + 10f64.powf(-e / 400.0))
 }
@@ -372,20 +476,20 @@ fn line(state: &MatchState, elo0: f64, elo1: f64, lower: f64, upper: f64, elapse
     )
 }
 
-fn run_match(argv: &[String]) -> i32 {
-    let a = argv[1].clone();
-    let b_spec = argv[2].clone();
-    let mode = opt(argv, "--mode", "duel");
-    let fixed_n = argv.iter().any(|x| x == "--fixed");
-    let games_default = if fixed_n { "100" } else { "2000" };
-    let games = ((opt(argv, "--games", games_default).parse::<i32>().unwrap()) + 1) / 2 * 2;
-    let par = opt(argv, "--par", &std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).to_string())
-        .parse::<usize>()
-        .unwrap();
-    let seed0 = opt(argv, "--seed", "1").parse::<i32>().unwrap();
-    let bounds = opt(argv, "--sprt", "0,20").split(',').map(|x| x.parse::<f64>().unwrap()).collect::<Vec<_>>();
-    set_timeout_rate(opt(argv, "--timeout", "0").parse::<f64>().unwrap());
-    let (elo0, elo1) = (bounds[0], bounds[1]);
+fn run_match(args: MatchArgs) -> Result<()> {
+    let a = args.bot_a;
+    let b_spec = args.bot_b;
+    let mode = args.mode;
+    let fixed_n = args.fixed;
+    let games = ((args.games.unwrap_or(if fixed_n { 100 } else { 2000 })) + 1) / 2 * 2;
+    let par = args.par.unwrap_or_else(default_par);
+    let seed0 = args.seed;
+    let bounds: Vec<f64> = args.sprt.split(',').map(|x| x.parse::<f64>()).collect::<std::result::Result<_, _>>()?;
+    set_timeout_rate(args.timeout);
+    let (&elo0, &elo1) = match bounds.as_slice() {
+        [a, b] => (a, b),
+        _ => anyhow::bail!("--sprt expects elo0,elo1"),
+    };
     let lower = (0.05f64 / 0.95).ln();
     let upper = (0.95f64 / 0.05).ln();
     let stats = Mutex::new(MatchState {
@@ -479,29 +583,26 @@ fn run_match(argv: &[String]) -> i32 {
         state.turns as f64 / state.played.max(1) as f64
     );
     println!("  arena: {}", stats_line(elapsed));
-    0
+    Ok(())
 }
 
 /// SPSA (as in chess engine tuning).
-fn run_tune(argv: &[String]) -> i32 {
-    let mode = opt(argv, "--mode", "duel");
-    let nodes = opt(argv, "--nodes", "3000");
-    let iters = opt(argv, "--iters", "200").parse::<i32>().unwrap();
-    let batch = opt(argv, "--batch", "64").parse::<usize>().unwrap();
-    let par = opt(argv, "--par", &std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).to_string())
-        .parse::<usize>()
-        .unwrap();
-    let out = opt(argv, "--out", &format!("weights-{mode}.txt"));
-
-    let from = opt(argv, "--from", "");
-    let mut theta = if from.is_empty() { Weights::defaults() } else { parse_weights(&from) }.to_array().to_vec();
+fn run_tune(args: TuneArgs) -> Result<()> {
+    let mode = args.mode;
+    let nodes = args.nodes;
+    let iters = args.iters;
+    let batch = args.batch;
+    let par = args.par.unwrap_or_else(default_par);
+    let out = args.out.unwrap_or_else(|| format!("weights-{mode}.txt"));
+    let mut theta =
+        if args.from.is_empty() { Weights::defaults() } else { parse_weights(&args.from)? }.to_array().to_vec();
 
     let k = theta.len();
     let c: Vec<f64> = theta.iter().map(|&x| (0.15 * x.abs()).max(0.5)).collect();
     let lo = vec![0.0; k];
     let hi: Vec<f64> = theta.iter().map(|&x| (4.0 * x).max(10.0)).collect();
-    let lr = opt(argv, "--lr", "0.4").parse::<f64>().unwrap();
-    let mut rng_master = DotNetRandom::new(opt(argv, "--seed", "7").parse::<i32>().unwrap());
+    let lr = args.lr;
+    let mut rng_master = DotNetRandom::new(args.seed);
     let sw = Instant::now();
 
     println!(
@@ -595,7 +696,7 @@ fn run_tune(argv: &[String]) -> i32 {
         }
         let decisive: f64 = results.iter().map(|x| x.abs()).sum();
         let text = Weights::of_array(&theta).format().replace(',', "\n") + "\n";
-        fs::write(&out, text).unwrap();
+        fs::write(&out, text)?;
         if it % 5 == 0 || it == iters {
             println!(
                 "[{:4} {:5.0}s] decisive {:.0}%  {}",
@@ -606,14 +707,14 @@ fn run_tune(argv: &[String]) -> i32 {
             );
         }
     }
-    0
+    Ok(())
 }
 
 /// Diagnostic: along real games, nodes needed to complete depth d with fresh vs warm table.
-fn run_reuse(argv: &[String]) -> i32 {
-    let mode = opt(argv, "--mode", "duel");
-    let d = opt(argv, "--depth", "7").parse::<usize>().unwrap();
-    let ponder = argv.iter().any(|x| x == "--ponder");
+fn run_reuse(args: ReuseArgs) -> Result<()> {
+    let mode = args.mode;
+    let d = args.depth;
+    let ponder = args.ponder;
     let n = if mode == "duel" { 2 } else { 4 };
     let cfg = SearchConfig::make(Weights::for_snakes(n));
     let mut fresh = 0i64;
@@ -660,14 +761,14 @@ fn run_reuse(argv: &[String]) -> i32 {
         warm,
         fresh as f64 / warm as f64
     );
-    0
+    Ok(())
 }
 
 /// Diagnostic: average completed depth per turn at a node budget.
-fn run_depth(argv: &[String]) -> i32 {
-    let mode = opt(argv, "--mode", "duel");
-    let nodes = opt(argv, "--nodes", "30000").parse::<i64>().unwrap();
-    let p = opt(argv, "--ponder", "18000").parse::<i64>().unwrap();
+fn run_depth(args: DepthArgs) -> Result<()> {
+    let mode = args.mode;
+    let nodes = args.nodes;
+    let p = args.ponder;
     let n = if mode == "duel" { 2 } else { 4 };
     let cfg = SearchConfig::make(Weights::for_snakes(n));
     let mut sum = [0i64; 3];
@@ -712,37 +813,23 @@ fn run_depth(argv: &[String]) -> i32 {
         avg(1),
         avg(2)
     );
-    0
+    Ok(())
 }
 
-fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let code = match argv.first().map(|s| s.as_str()) {
-        None => {
-            eprintln!("usage: Arena match <botA> <botB> ... | Arena tune ...");
-            2
-        }
-        Some("match") => run_match(&argv),
-        Some("tune") => run_tune(&argv),
-        Some("reuse") => run_reuse(&argv),
-        Some("depth") => run_depth(&argv),
-        Some("probe") => {
-            probe::run(&argv);
-            0
-        }
-        Some("texel") => {
-            texel::run(&argv);
-            0
-        }
-        Some("features") => {
-            texel::dump(&argv);
-            0
-        }
-        Some(_) => {
-            let mut a = vec!["match".to_string()];
-            a.extend(argv);
-            run_match(&a)
-        }
-    };
-    std::process::exit(code);
+fn main() -> Result<()> {
+    let mut args: Vec<String> = std::env::args().collect();
+    let known = ["match", "tune", "reuse", "depth", "texel", "features", "probe", "-h", "--help", "-V", "--version"];
+    if args.len() > 1 && !args[1].starts_with('-') && !known.contains(&args[1].as_str()) {
+        args.insert(1, "match".to_string());
+    }
+    match Cli::parse_from(args).command {
+        Command::Match(a) => run_match(a)?,
+        Command::Tune(a) => run_tune(a)?,
+        Command::Reuse(a) => run_reuse(a)?,
+        Command::Depth(a) => run_depth(a)?,
+        Command::Probe(a) => probe::run(&a.dir, a.nodes)?,
+        Command::Texel(a) => texel::run(&a.dir, &a.mode, a.weights.as_deref())?,
+        Command::Features(a) => texel::dump(&a.dir, &a.mode, &a.out)?,
+    }
+    Ok(())
 }

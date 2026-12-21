@@ -235,6 +235,24 @@ pub struct Board {
     food_hi: u64,
 }
 
+impl std::fmt::Debug for Board {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let snakes: Vec<_> = (0..self.num_snakes)
+            .map(|s| {
+                let body: Vec<i32> = (0..self.length[s]).map(|k| self.body(s, k)).collect();
+                (self.alive[s], self.health[s], body)
+            })
+            .collect();
+        let food: Vec<i32> = (0..self.geo.cells() as i32).filter(|&c| self.is_food(c)).collect();
+        f.debug_struct("Board")
+            .field("turn", &self.turn)
+            .field("snakes", &snakes)
+            .field("food", &food)
+            .field("hazard_damage", &self.hazard_damage)
+            .finish()
+    }
+}
+
 impl Board {
     pub fn new(geo: Arc<Geometry>, max_snakes: usize) -> Self {
         let cells = geo.cells();

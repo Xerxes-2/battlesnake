@@ -2,6 +2,7 @@ mod api;
 mod clock;
 mod sessions;
 
+use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::Json;
 use axum::http::StatusCode;
@@ -138,12 +139,12 @@ async fn end_handler(Json(gs): Json<GameState>) -> StatusCode {
 #[compio::main]
 async fn main() {
     if let Err(e) = run().await {
-        eprintln!("snake-server: {e}");
+        eprintln!("snake-server: {e:#}");
         std::process::exit(1);
     }
 }
 
-async fn run() -> std::io::Result<()> {
+async fn run() -> Result<()> {
     let ms = warmup();
     println!(
         "snake-server {}, runtime compio, threads {}, warmup {:.0} ms",
@@ -160,6 +161,8 @@ async fn run() -> std::io::Result<()> {
 
     let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
     let port = std::env::var("PORT").unwrap_or_else(|_| "8000".to_string());
-    let listener = compio::net::TcpListener::bind(format!("{host}:{port}")).await?;
-    cyper_axum::serve(listener, app).await
+    let addr = format!("{host}:{port}");
+    let listener = compio::net::TcpListener::bind(&addr).await.with_context(|| format!("bind {addr}"))?;
+    cyper_axum::serve(listener, app).await.context("serve")?;
+    Ok(())
 }

@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
+use anyhow::Result;
 use rayon::prelude::*;
 
 use serde::Deserialize;
@@ -119,18 +120,17 @@ fn game_samples(players: usize, path: &Path) -> Vec<Sample> {
     out
 }
 
-fn json_files(dir: &str) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap()
+fn json_files(dir: &str) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().map(|x| x == "json").unwrap_or(false))
         .collect();
     files.sort();
-    files
+    Ok(files)
 }
 
-fn load(dir: &str, players: usize) -> Vec<Sample> {
-    let files = json_files(dir);
+fn load(dir: &str, players: usize) -> Result<Vec<Sample>> {
+    let files = json_files(dir)?;
     let parts: Vec<Vec<Sample>> = files.par_iter().map(|f| game_samples(players, f)).collect();
     let mut games = 0;
     let mut all = Vec::new();
@@ -141,7 +141,7 @@ fn load(dir: &str, players: usize) -> Vec<Sample> {
         }
     }
     println!("{} games, {} samples ({} validation)", games, all.len(), all.iter().filter(|s| s.valid).count());
-    all
+    Ok(all)
 }
 
 /// Mean squared error of sigmoid(eval / k) against the labels.
@@ -202,18 +202,16 @@ fn show(w: &Weights) -> String {
         .join(",")
 }
 
-pub fn run(argv: &[String]) {
-    let dir = &argv[1];
-    let mode = &argv[2];
+pub fn run(dir: &str, mode: &str, weights: Option<&str>) -> Result<()> {
     let players = if mode == "duel" { 2 } else { 4 };
-    let start = if argv.len() > 3 {
-        Weights::parse(&argv[3]).unwrap_or_else(|e| panic!("{e}"))
+    let start = if let Some(s) = weights {
+        Weights::parse(s).map_err(anyhow::Error::msg)?
     } else if mode == "duel" {
         Weights::duel()
     } else {
         Weights::standard()
     };
-    let samples = load(dir, players);
+    let samples = load(dir, players)?;
     let (k, bias0) = fit_k_bias(&samples, start);
     let mean = samples.iter().map(|s| s.label as f64).sum::<f64>() / samples.len() as f64;
     let const_err = |valid: bool| -> f64 {
@@ -274,6 +272,7 @@ pub fn run(argv: &[String]) {
     }
     println!("bias {:.1}", bias);
     println!("result: {}", show(&Weights::of_array(&v)));
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -537,20 +536,18 @@ fn dump_game(players: usize, path: &Path) -> Vec<[f32; 30]> {
     out
 }
 
-pub fn dump(argv: &[String]) {
-    let dir = &argv[1];
-    let mode = &argv[2];
-    let out_file = &argv[3];
+pub fn dump(dir: &str, mode: &str, out_file: &str) -> Result<()> {
     let players = if mode == "duel" { 2 } else { 4 };
-    let files = json_files(dir);
+    let files = json_files(dir)?;
     let rows: Vec<[f32; 30]> = files.par_iter().flat_map_iter(|p| dump_game(players, p)).collect();
-    let mut bw = std::io::BufWriter::new(File::create(out_file).unwrap());
+    let mut bw = std::io::BufWriter::new(File::create(out_file)?);
     for row in &rows {
         for v in row {
-            bw.write_all(&v.to_le_bytes()).unwrap();
+            bw.write_all(&v.to_le_bytes())?;
         }
     }
-    bw.flush().unwrap();
-    fs::write(format!("{out_file}.cols"), COLUMNS.join(",")).unwrap();
+    bw.flush()?;
+    fs::write(format!("{out_file}.cols"), COLUMNS.join(","))?;
     println!("{} rows x {} columns -> {}", rows.len(), COLUMNS.len(), out_file);
+    Ok(())
 }

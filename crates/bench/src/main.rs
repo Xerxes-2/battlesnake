@@ -1,8 +1,32 @@
 /// Engine throughput benchmark.
 use std::time::Instant;
 
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
 use sha2::{Digest, Sha256};
 use snake_engine::*;
+
+#[derive(Parser)]
+#[command(name = "snake-bench", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<BenchCommand>,
+}
+
+#[derive(Subcommand)]
+enum BenchCommand {
+    /// Behaviour fingerprint
+    Fingerprint,
+    /// Lazy SMP benchmark [ms]
+    Smp { ms: Option<f64> },
+    /// Move-ordering node counts
+    Order,
+    /// Fixed-time search benchmark [short|long]
+    Search {
+        #[arg(default_value = "short")]
+        mode: String,
+    },
+}
 
 fn geo() -> std::sync::Arc<Geometry> {
     static G: std::sync::LazyLock<std::sync::Arc<Geometry>> =
@@ -234,7 +258,7 @@ fn smp_bench(positions: &[Board], ms: f64, threads: usize) {
 }
 
 /// Behaviour fingerprint for refactors.
-fn fingerprint() {
+fn fingerprint() -> Result<()> {
     let mut lines = Vec::new();
     for n in [2usize, 4] {
         let ps = mixed_positions(n, 24);
@@ -294,39 +318,39 @@ fn fingerprint() {
     for b in hash {
         write!(&mut hex, "{b:02X}").unwrap();
     }
-    std::fs::write("/tmp/snake-fingerprint.txt", &text).unwrap();
+    std::fs::write("/tmp/snake-fingerprint.txt", &text).context("write /tmp/snake-fingerprint.txt")?;
     println!("fingerprint {} lines {}", lines.len(), hex);
+    Ok(())
 }
 
-fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    if argv.iter().any(|a| a == "fingerprint") {
-        fingerprint();
-        return;
-    }
-    if argv.iter().any(|a| a == "smp") {
-        let positions = sample_positions(32);
-        smp_bench(&positions, 50.0, 2);
-        let ms = argv.iter().find_map(|a| a.parse::<f64>().ok()).unwrap_or(250.0);
-        let tmax = std::env::var("SMP_T").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(4);
-        if tmax == 1 {
-            for m in [ms, ms * 2.0, ms * 4.0] {
-                smp_bench(&positions, m, 1);
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Some(BenchCommand::Fingerprint) => return fingerprint(),
+        Some(BenchCommand::Smp { ms }) => {
+            let positions = sample_positions(32);
+            smp_bench(&positions, 50.0, 2);
+            let ms = ms.unwrap_or(250.0);
+            let tmax = std::env::var("SMP_T").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(4);
+            if tmax == 1 {
+                for m in [ms, ms * 2.0, ms * 4.0] {
+                    smp_bench(&positions, m, 1);
+                }
+            } else {
+                smp_bench(&positions, ms, tmax);
             }
-        } else {
-            smp_bench(&positions, ms, tmax);
+            return Ok(());
         }
-        return;
-    }
-    if argv.iter().any(|a| a == "order") {
-        order_bench();
-        return;
-    }
-    if argv.iter().any(|a| a == "search") {
-        let positions = sample_positions(32);
-        search_bench(&positions, 50.0, 1);
-        search_bench(&positions, 100.0, if argv.iter().any(|a| a == "long") { 10 } else { 2 });
-        return;
+        Some(BenchCommand::Order) => {
+            order_bench();
+            return Ok(());
+        }
+        Some(BenchCommand::Search { mode }) => {
+            let positions = sample_positions(32);
+            search_bench(&positions, 50.0, 1);
+            search_bench(&positions, 100.0, if mode == "long" { 10 } else { 2 });
+            return Ok(());
+        }
+        None => {}
     }
 
     println!(
@@ -378,4 +402,5 @@ fn main() {
         policy.decide(p, me);
         1
     });
+    Ok(())
 }

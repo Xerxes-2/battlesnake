@@ -7,3 +7,5 @@ authors.workspace = true
 [dependencies]
 snake-engine = { path = "../engine" }
 sha2 = "0.10"
+anyhow.workspace = true
+clap.workspace = true

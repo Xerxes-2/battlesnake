@@ -19,6 +19,9 @@ axum = { version = "0.8", default-features = false, features = ["json"] }
 compio = { version = "0.19", features = ["macros"] }
 cyper-axum = "0.9"
 rayon = "1"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+proptest = "1"
 
 [profile.release]
 lto = "thin"

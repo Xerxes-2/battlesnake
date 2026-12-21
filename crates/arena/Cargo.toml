@@ -9,3 +9,5 @@ snake-engine = { path = "../engine" }
 serde_json.workspace = true
 rayon.workspace = true
 serde.workspace = true
+anyhow.workspace = true
+clap.workspace = true
