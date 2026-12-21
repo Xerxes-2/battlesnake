@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use serde_json::Value;
+use serde::Deserialize;
 use snake_engine::*;
 
 fn geo11() -> Arc<Geometry> {
@@ -15,35 +15,41 @@ fn geo11() -> Arc<Geometry> {
     GEO.clone()
 }
 
+#[derive(Deserialize)]
+struct Position {
+    turn: i32,
+    #[serde(default)]
+    food: Vec<[i32; 2]>,
+    snakes: Vec<ProbeSnake>,
+    target: [i32; 2],
+    #[serde(rename = "lenDiff")]
+    len_diff: i32,
+}
+
+#[derive(Deserialize)]
+struct ProbeSnake {
+    me: bool,
+    hp: i32,
+    body: Vec<[i32; 2]>,
+}
+
 fn load(path: &Path) -> (Arc<Geometry>, Board, i32, i32) {
     let text = fs::read_to_string(path).unwrap();
-    let r: Value = serde_json::from_str(&text).unwrap();
+    let p: Position = serde_json::from_str(&text).unwrap();
     let geo = geo11();
     let mut b = Board::new(geo.clone(), 2);
-    let cell = |v: &Value| -> i32 { geo.cell(v[0].as_i64().unwrap() as i32, v[1].as_i64().unwrap() as i32) };
-    let mut snakes: Vec<(bool, i32, Vec<i32>)> = r["snakes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| {
-            (
-                s["me"].as_bool().unwrap(),
-                s["hp"].as_i64().unwrap() as i32,
-                s["body"].as_array().unwrap().iter().map(cell).collect(),
-            )
-        })
-        .collect();
-    snakes.sort_by_key(|(me, _, _)| !*me);
-    for (_, hp, body) in snakes {
-        b.add_snake(hp, &body);
+    let mut snakes = p.snakes;
+    snakes.sort_by_key(|s| !s.me);
+    for s in snakes {
+        let body: Vec<i32> = s.body.iter().map(|c| geo.cell(c[0], c[1])).collect();
+        b.add_snake(s.hp, &body);
     }
-    for f in r["food"].as_array().unwrap() {
-        b.set_food(cell(f), true);
+    for f in &p.food {
+        b.set_food(geo.cell(f[0], f[1]), true);
     }
-    b.set_turn(r["turn"].as_i64().unwrap() as i32);
-    let target = cell(&r["target"]);
-    let len_diff = r["lenDiff"].as_i64().unwrap() as i32;
-    (geo, b, target, len_diff)
+    b.set_turn(p.turn);
+    let target = geo.cell(p.target[0], p.target[1]);
+    (geo, b, target, p.len_diff)
 }
 
 /// BFS distance from start to target through cells not occupied by bodies (tails excluded); 99 = unreachable.

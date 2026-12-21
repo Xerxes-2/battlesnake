@@ -1026,6 +1026,7 @@ name = "snake-arena"
 version = "0.7.10"
 dependencies = [
  "rayon",
+ "serde",
  "serde_json",
  "snake-engine",
 ]

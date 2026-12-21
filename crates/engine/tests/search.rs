@@ -3,7 +3,7 @@ use common::*;
 use snake_engine::*;
 
 /// Mid-game positions from semi-random play (avoids instant suicide so bodies get long and twisted).
-fn positions(seed: u64, count: usize) -> Vec<Board> {
+fn positions(seed: i32, count: usize) -> Vec<Board> {
     let g = geo();
     let mut rng = Rng::new(seed);
     let mut res = Vec::new();

@@ -133,77 +133,7 @@ fn make_bot(geo: Arc<Geometry>, max_snakes: usize, spec: &str) -> Bot {
     }
 }
 
-/// .NET Random(int seed) compatible generator.
-struct Rand {
-    seed_array: [i32; 56],
-    inext: i32,
-    inextp: i32,
-}
-
-impl Rand {
-    fn new(seed: i32) -> Self {
-        const MBIG: i32 = i32::MAX;
-        let mut seed_array = [0i32; 56];
-        let subtraction = if seed == i32::MIN { i32::MAX } else { seed.abs() };
-        let mut mj = 161803398 - subtraction;
-        seed_array[55] = mj;
-        let mut mk = 1i32;
-        for i in 1..55usize {
-            let ii = (21 * i) % 55;
-            seed_array[ii] = mk;
-            mk = mj - mk;
-            if mk < 0 {
-                mk += MBIG;
-            }
-            mj = seed_array[ii];
-        }
-        for _ in 1..5 {
-            for i in 1..56usize {
-                seed_array[i] -= seed_array[1 + (i + 30) % 55];
-                if seed_array[i] < 0 {
-                    seed_array[i] += MBIG;
-                }
-            }
-        }
-        Rand { seed_array, inext: 0, inextp: 21 }
-    }
-    fn internal_sample(&mut self) -> i32 {
-        const MBIG: i32 = i32::MAX;
-        self.inext += 1;
-        if self.inext >= 56 {
-            self.inext = 1;
-        }
-        self.inextp += 1;
-        if self.inextp >= 56 {
-            self.inextp = 1;
-        }
-        let mut ret = self.seed_array[self.inext as usize] - self.seed_array[self.inextp as usize];
-        if ret == MBIG {
-            ret -= 1;
-        }
-        if ret < 0 {
-            ret += MBIG;
-        }
-        self.seed_array[self.inext as usize] = ret;
-        ret
-    }
-    fn next(&mut self) -> i32 {
-        self.internal_sample()
-    }
-    fn next_usize(&mut self, n: usize) -> usize {
-        let n = n as i32;
-        let mut result = (self.next_double() * n as f64) as usize;
-        if result >= n as usize {
-            result = n as usize - 1;
-        }
-        result
-    }
-    fn next_double(&mut self) -> f64 {
-        self.internal_sample() as f64 * (1.0 / i32::MAX as f64)
-    }
-}
-
-fn shuffle<T>(rng: &mut Rand, a: &mut [T]) {
+fn shuffle<T>(rng: &mut DotNetRandom, a: &mut [T]) {
     if a.is_empty() {
         return;
     }
@@ -222,7 +152,7 @@ fn geo11() -> Arc<Geometry> {
 }
 
 /// Official PlaceSnakesFixed + PlaceFoodFixed for an 11x11 board.
-fn setup(rng: &mut Rand, n: usize) -> Board {
+fn setup(rng: &mut DotNetRandom, n: usize) -> Board {
     let geo = geo11();
     let mut b = Board::new(geo.clone(), n);
     let (mn, md, mx) = (1, 5, 9);
@@ -280,7 +210,7 @@ impl SpawnScratch {
 }
 
 /// Standard map food: top up to minimumFood=1, else spawn one with foodSpawnChance=15.
-fn spawn_food(b: &mut Board, rng: &mut Rand, scratch: &mut SpawnScratch) {
+fn spawn_food(b: &mut Board, rng: &mut DotNetRandom, scratch: &mut SpawnScratch) {
     let geo = b.geometry().clone();
     let cells = geo.cells();
     let mut n_food = 0;
@@ -323,8 +253,8 @@ fn heading(b: &Board, s: usize) -> Dir {
 
 /// Plays one game; returns the winning seat (-1 = draw) and the number of turns.
 fn play_bots(bots: &mut [Bot], seed: i32) -> (i32, i32) {
-    let mut rng = Rand::new(seed);
-    let mut lost = Rand::new(seed.wrapping_add(7919));
+    let mut rng = DotNetRandom::new(seed);
+    let mut lost = DotNetRandom::new(seed.wrapping_add(7919));
     let n = bots.len();
     let mut b = setup(&mut rng, n);
     let mut moves = vec![Dir::Up; n];
@@ -335,7 +265,7 @@ fn play_bots(bots: &mut [Bot], seed: i32) -> (i32, i32) {
         for s in 0..n {
             if b.alive(s) {
                 moves[s] = (bots[s])(&b, s);
-                if timeout > 0.0 && lost.next_double() < timeout {
+                if timeout > 0.0 && lost.next_f64() < timeout {
                     moves[s] = heading(&b, s);
                 }
             }
@@ -571,7 +501,7 @@ fn run_tune(argv: &[String]) -> i32 {
     let lo = vec![0.0; k];
     let hi: Vec<f64> = theta.iter().map(|&x| (4.0 * x).max(10.0)).collect();
     let lr = opt(argv, "--lr", "0.4").parse::<f64>().unwrap();
-    let mut rng_master = Rand::new(opt(argv, "--seed", "7").parse::<i32>().unwrap());
+    let mut rng_master = DotNetRandom::new(opt(argv, "--seed", "7").parse::<i32>().unwrap());
     let sw = Instant::now();
 
     println!(
@@ -587,7 +517,7 @@ fn run_tune(argv: &[String]) -> i32 {
         let deltas: Vec<Vec<f64>> = (0..batch)
             .map(|_| (0..k).map(|_| if rng_master.next_usize(2) == 0 { -1.0 } else { 1.0 }).collect())
             .collect();
-        let seeds: Vec<i32> = (0..batch).map(|_| rng_master.next()).collect();
+        let seeds: Vec<i32> = (0..batch).map(|_| rng_master.next_i32()).collect();
         let results = Mutex::new(vec![0.0f64; batch]);
         let jobs = batch * 2;
         let next_job = AtomicUsize::new(0);
@@ -691,7 +621,7 @@ fn run_reuse(argv: &[String]) -> i32 {
     let mut turns = 0i32;
 
     for g in 1..=6 {
-        let mut rng = Rand::new(g);
+        let mut rng = DotNetRandom::new(g);
         let mut b = setup(&mut rng, n);
         let mut persistent = Searcher::new(geo11(), n, cfg);
         let mut mv = vec![Dir::Up; n];
@@ -744,7 +674,7 @@ fn run_depth(argv: &[String]) -> i32 {
     let mut turns = 0i32;
 
     for g in 1..=8 {
-        let mut rng = Rand::new(100 + g);
+        let mut rng = DotNetRandom::new(100 + g);
         let mut b = setup(&mut rng, n);
         let mut persistent = Searcher::new(geo11(), n, cfg);
         let mut ponder = Searcher::new(geo11(), n, cfg);

@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 
 use rayon::prelude::*;
 
-use serde_json::Value;
+use serde::Deserialize;
 use snake_engine::*;
 
 fn geo11() -> Arc<Geometry> {
@@ -28,55 +28,71 @@ fn score(w: &Weights, s: &Sample) -> f64 {
     Eval::combine(w, &s.f)
 }
 
-fn xy(geo: &Geometry, a: &[Value], i: usize) -> i32 {
-    geo.cell(a[i].as_i64().unwrap() as i32, a[i + 1].as_i64().unwrap() as i32)
+#[derive(Deserialize)]
+struct GameFile {
+    n: i32,
+    w: i32,
+    h: i32,
+    ruleset: String,
+    frames: Vec<Frame>,
+}
+
+#[derive(Deserialize)]
+struct Frame {
+    t: i32,
+    #[serde(default)]
+    food: Vec<i32>,
+    #[serde(default)]
+    snakes: Vec<SnakeFrame>,
+}
+
+#[derive(Deserialize)]
+struct SnakeFrame {
+    #[serde(default)]
+    a: String,
+    hp: i32,
+    #[serde(default)]
+    body: Vec<i32>,
+    #[serde(default)]
+    dt: Option<i32>,
+}
+
+fn split_valid(path: &Path) -> bool {
+    let fname = path.file_name().unwrap().to_string_lossy();
+    i32::from_str_radix(&fname[..2], 16).unwrap() % 5 == 0
+}
+
+fn read_game(players: usize, path: &Path) -> Option<GameFile> {
+    let text = fs::read_to_string(path).ok()?;
+    let game: GameFile = serde_json::from_str(&text).ok()?;
+    (game.n == players as i32 && game.w == 11 && game.h == 11 && game.ruleset == "standard").then_some(game)
 }
 
 /// Features of every alive snake in every frame of one saved game.
 fn game_samples(players: usize, path: &Path) -> Vec<Sample> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(_) => return vec![],
-    };
-    let r: Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(_) => return vec![],
-    };
-    if r.get("n").and_then(|v| v.as_i64()) != Some(players as i64)
-        || r.get("w").and_then(|v| v.as_i64()) != Some(11)
-        || r.get("h").and_then(|v| v.as_i64()) != Some(11)
-        || r.get("ruleset").and_then(|v| v.as_str()) != Some("standard")
-    {
-        return vec![];
-    }
+    let Some(game) = read_game(players, path) else { return vec![] };
     let geo = geo11();
     let mut an = Territory::new(geo.clone(), players);
-    let fname = path.file_name().unwrap().to_string_lossy().to_string();
-    let valid = i32::from_str_radix(&fname[..2], 16).unwrap() % 5 == 0;
+    let valid = split_valid(path);
     let mut out = Vec::new();
     let mut b = Board::new(geo.clone(), players);
     let mut body_cells = Vec::with_capacity(geo.cells());
     let mut deaths = Vec::with_capacity(players);
 
-    for f in r["frames"].as_array().unwrap() {
-        let turn = f["t"].as_i64().unwrap() as i32;
-        let snakes = f["snakes"].as_array().unwrap();
-        let alive = snakes.len();
+    for f in &game.frames {
+        let turn = f.t;
+        let alive = f.snakes.len();
         if turn >= 3 && alive >= 2 {
             b.reset();
             deaths.clear();
-            for s in snakes {
-                let body = s["body"].as_array().unwrap();
+            for s in &f.snakes {
                 body_cells.clear();
-                for i in (0..body.len()).step_by(2) {
-                    body_cells.push(xy(&geo, body, i));
-                }
-                b.add_snake(s["hp"].as_i64().unwrap() as i32, &body_cells);
-                deaths.push(s.get("dt").and_then(|d| d.as_i64()).map(|d| d as i32).unwrap_or(i32::MAX));
+                body_cells.extend(s.body.as_chunks::<2>().0.iter().map(|c| geo.cell(c[0], c[1])));
+                b.add_snake(s.hp, &body_cells);
+                deaths.push(s.dt.unwrap_or(i32::MAX));
             }
-            let food = f["food"].as_array().unwrap();
-            for i in (0..food.len()).step_by(2) {
-                b.set_food(xy(&geo, food, i), true);
+            for c in f.food.as_chunks::<2>().0 {
+                b.set_food(geo.cell(c[0], c[1]), true);
             }
             b.set_turn(turn);
             an.voronoi(&b);
@@ -319,26 +335,11 @@ fn flood(geo: &Geometry, vac: &[i32], src: i32, d: &mut [i32], q: &mut [i32]) ->
 }
 
 fn dump_game(players: usize, path: &Path) -> Vec<[f32; 30]> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(_) => return vec![],
-    };
-    let r: Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(_) => return vec![],
-    };
-    if r.get("n").and_then(|v| v.as_i64()) != Some(players as i64)
-        || r.get("w").and_then(|v| v.as_i64()) != Some(11)
-        || r.get("h").and_then(|v| v.as_i64()) != Some(11)
-        || r.get("ruleset").and_then(|v| v.as_str()) != Some("standard")
-    {
-        return vec![];
-    }
+    let Some(game) = read_game(players, path) else { return vec![] };
     let geo = geo11();
     let w = Weights::for_snakes(players);
     let mut an = Territory::new(geo.clone(), players);
-    let fname = path.file_name().unwrap().to_string_lossy().to_string();
-    let valid = if i32::from_str_radix(&fname[..2], 16).unwrap() % 5 == 0 { 1.0f32 } else { 0.0f32 };
+    let valid = if split_valid(path) { 1.0f32 } else { 0.0f32 };
     let cells = geo.cells();
     let mut vac = vec![0i32; cells];
     let mut q = vec![0i32; cells];
@@ -350,27 +351,22 @@ fn dump_game(players: usize, path: &Path) -> Vec<[f32; 30]> {
     let mut deaths = Vec::with_capacity(players);
     let mut mine = Vec::with_capacity(players);
 
-    for f in r["frames"].as_array().unwrap() {
-        let turn = f["t"].as_i64().unwrap() as i32;
-        let snakes = f["snakes"].as_array().unwrap();
-        let alive = snakes.len();
+    for f in &game.frames {
+        let turn = f.t;
+        let alive = f.snakes.len();
         if turn >= 3 && alive >= 2 {
             b.reset();
             deaths.clear();
             mine.clear();
-            for s in snakes {
-                let body = s["body"].as_array().unwrap();
+            for s in &f.snakes {
                 body_cells.clear();
-                for i in (0..body.len()).step_by(2) {
-                    body_cells.push(xy(&geo, body, i));
-                }
-                b.add_snake(s["hp"].as_i64().unwrap() as i32, &body_cells);
-                deaths.push(s.get("dt").and_then(|d| d.as_i64()).map(|d| d as i32).unwrap_or(i32::MAX));
-                mine.push(s["a"].as_str() == Some("Xerxes-2"));
+                body_cells.extend(s.body.as_chunks::<2>().0.iter().map(|c| geo.cell(c[0], c[1])));
+                b.add_snake(s.hp, &body_cells);
+                deaths.push(s.dt.unwrap_or(i32::MAX));
+                mine.push(s.a == "Xerxes-2");
             }
-            let food = f["food"].as_array().unwrap();
-            for i in (0..food.len()).step_by(2) {
-                b.set_food(xy(&geo, food, i), true);
+            for c in f.food.as_chunks::<2>().0 {
+                b.set_food(geo.cell(c[0], c[1]), true);
             }
             b.set_turn(turn);
             an.voronoi_scalar(&b);
