@@ -10,7 +10,7 @@ let
 in
 {
   options.services.battlesnake = {
-    enable = lib.mkEnableOption "F# Battlesnake 服务器";
+    enable = lib.mkEnableOption "Rust Battlesnake 服务器";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -48,7 +48,6 @@ in
       environment = {
         HOST = cfg.host;
         PORT = toString cfg.port;
-        DOTNET_CLI_TELEMETRY_OPTOUT = "1";
       };
 
       serviceConfig = {
@@ -73,7 +72,6 @@ in
         ];
         RestrictNamespaces = true;
         LockPersonality = true;
-        # 不能开 MemoryDenyWriteExecute：.NET JIT 需要可写可执行内存
       };
     };
   };

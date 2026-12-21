@@ -1,19 +1,23 @@
 {
   lib,
-  buildDotnetModule,
-  dotnetCorePackages,
+  rustPlatform,
   # flake 的短 commit，进 GET / 的 version 字段，好在 Battlesnake 页面上认出跑的是哪次提交
   rev ? "unknown",
 }:
 
 let
-  # 版本号只在 Directory.Build.props 里维护一份
+  # 版本号只在 Cargo.toml 的 [workspace.package] 里维护一份
+  versionLine = builtins.head (
+    builtins.filter (
+      l: builtins.match "[[:space:]]*version = \"([^\"]+)\"" l != null
+    ) (lib.splitString "\n" (builtins.readFile ../Cargo.toml))
+  );
   version = builtins.head (
-    builtins.match ".*<Version>([^<]+)</Version>.*" (builtins.readFile ../Directory.Build.props)
+    builtins.match "[[:space:]]*version = \"([^\"]+)\"" versionLine
   );
 in
 
-buildDotnetModule {
+rustPlatform.buildRustPackage {
   pname = "snake-server";
   inherit version;
 
@@ -21,42 +25,24 @@ buildDotnetModule {
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
-      ../Directory.Build.props
-      ../src
+      ../Cargo.toml
+      ../Cargo.lock
+      ../crates
     ];
   };
 
-  projectFile = "src/Server/Server.fsproj";
-  # 更新：nix build .#default.fetch-deps && ./result nix/deps.json
-  nugetDeps = ./deps.json;
-
-  dotnet-sdk = dotnetCorePackages.sdk_10_0;
-  dotnet-runtime = dotnetCorePackages.aspnetcore_10_0;
-
-  # 项目默认同时编 net10/net11（本地性能对比用），这里只有 SDK 10
-  dotnetFlags = [
-    "-p:SnakeTargetFrameworks=net10.0"
-    "-p:SourceRevisionId=${rev}"
+  cargoLock.lockFile = ../Cargo.lock;
+  cargoBuildFlags = [
+    "-p"
+    "snake-server"
   ];
-  # 用的仍是复数的 TargetFrameworks，publish 认为是多目标，要显式指定框架
-  dotnetBuildFlags = [
-    "--framework"
-    "net10.0"
-  ];
-  dotnetInstallFlags = [
-    "--framework"
-    "net10.0"
-  ];
+  doCheck = false;
 
-  executables = [ "snake-server" ];
+  SNAKE_REV = rev;
 
   meta = {
-    description = "F# Battlesnake 服务器";
+    description = "Rust Battlesnake 服务器";
     mainProgram = "snake-server";
-    # fetch-deps 按这里的平台各拉一份 RID 相关包（ReadyToRun 的 crossgen2）
-    platforms = [
-      "x86_64-linux"
-      "aarch64-linux"
-    ];
+    platforms = lib.platforms.linux;
   };
 }

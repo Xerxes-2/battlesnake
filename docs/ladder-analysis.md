@@ -21,7 +21,7 @@ python3 tune/ladder_report.py games.pkl --timeouts   # 胜率 / 死因 / 超时
 
 `ladder_report.py` 会去 `arena.battlesnake.com/api/games/` 拉对局元数据和帧，缓存在 `.cache/ladder/`，重跑免费。`--timeouts` 要多拉帧，慢一些。
 
-日志行的格式（`src/Server/Program.fs`）：
+日志行的格式（`crates/server/src/main.rs`）：
 
 ```
 start <id> <ruleset> <w>x<h> snakes=<n> arm=<legacy|new>

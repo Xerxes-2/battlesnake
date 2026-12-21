@@ -7,7 +7,7 @@
 
 天梯：1v1 42%，4 蛇 25%。legacy 和 new 两组一样差，说明问题在两组共用的估值函数，不在 A/B 那一半改动上。
 
-定位到 `src/Engine/Eval.fs` 两个设计：
+定位到 `crates/engine/src/eval.rs` 两个设计：
 
 1. **长度差被封顶。** `lenDiff = clamp(MyLen - MaxOppLen, ±LenCap)`，standard 的 `LenCap` 5.9 取整是 5。落后最长对手 5 节以上后，吃东西不再加分。
 2. **地盘里没有食物不扣分。** `NearestFood` 只在自身地盘里找食物；找不到时只有血量低于 `NoFoodHp`（约 24）才扣分，而有食物时按距离每格扣 `FoodAhead`。结果"身边没食物"比"5 格外有食物"评分还高。

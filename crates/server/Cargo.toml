@@ -1,0 +1,13 @@
+[package]
+name = "snake-server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+snake-engine = { path = "../engine" }
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+compio.workspace = true
+cyper-axum.workspace = true

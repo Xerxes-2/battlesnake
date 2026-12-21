@@ -1,5 +1,5 @@
 {
-  description = "F# Battlesnake 服务器";
+  description = "Rust Battlesnake 服务器";
 
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
@@ -26,20 +26,24 @@
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
           packages = [
-            (pkgs.dotnetCorePackages.combinePackages [
-              pkgs.dotnetCorePackages.sdk_10_0
-              pkgs.dotnetCorePackages.sdk_11_0
-            ])
-            pkgs.fantomas
+            pkgs.cargo
+            pkgs.rustc
+            pkgs.rustfmt
+            pkgs.clippy
           ];
         };
       });
 
-      # nix flake check：F# 格式与 .editorconfig 一致（fantomas 版本和 .config/dotnet-tools.json 对齐）
+      # nix flake check：Rust 格式检查
       checks = forAll (pkgs: {
-        format = pkgs.runCommand "snake-format" { nativeBuildInputs = [ pkgs.fantomas ]; } ''
+        format = pkgs.runCommand "snake-format" {
+          nativeBuildInputs = [
+            pkgs.cargo
+            pkgs.rustfmt
+          ];
+        } ''
           cd ${self}
-          HOME=$TMPDIR fantomas --check src arena bench tests
+          cargo fmt --all -- --check
           touch $out
         '';
       });

@@ -1,0 +1,12 @@
+[package]
+name = "snake-engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[lib]
+name = "snake_engine"
+path = "src/lib.rs"
+
+[dev-dependencies]
+serde_json.workspace = true

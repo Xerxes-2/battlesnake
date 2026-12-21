@@ -1,0 +1,9 @@
+[package]
+name = "snake-bench"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+snake-engine = { path = "../engine" }
+sha2 = "0.10"

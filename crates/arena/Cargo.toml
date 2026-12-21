@@ -1,0 +1,9 @@
+[package]
+name = "snake-arena"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+snake-engine = { path = "../engine" }
+serde_json.workspace = true
