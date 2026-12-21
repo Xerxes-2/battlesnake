@@ -12,3 +12,6 @@ axum.workspace = true
 compio.workspace = true
 cyper-axum.workspace = true
 anyhow.workspace = true
+dotenvy.workspace = true
+env_logger.workspace = true
+log.workspace = true

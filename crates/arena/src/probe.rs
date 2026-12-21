@@ -36,7 +36,8 @@ struct ProbeSnake {
 
 fn load(path: &Path) -> Result<(Arc<Geometry>, Board, i32, i32)> {
     let text = fs::read_to_string(path)?;
-    let p: Position = serde_json::from_str(&text)?;
+    let mut de = serde_json::Deserializer::from_str(&text);
+    let p: Position = serde_path_to_error::deserialize(&mut de)?;
     let geo = geo11();
     let mut b = Board::new(geo.clone(), 2);
     let mut snakes = p.snakes;

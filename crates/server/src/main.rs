@@ -7,6 +7,7 @@ use axum::Router;
 use axum::extract::Json;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
+use log::{error, info};
 use serde::Serialize;
 use snake_engine::Time;
 
@@ -76,7 +77,7 @@ fn warmup() -> f64 {
 
 fn log_start(gs: &GameState) {
     let snakes = or_empty(&gs.board.snakes);
-    println!(
+    info!(
         "start {} {} {}x{} snakes={} arm={}",
         gs.game.id,
         ruleset_name(&gs.game),
@@ -88,7 +89,7 @@ fn log_start(gs: &GameState) {
 }
 
 fn log_move(gs: &GameState, r: &snake_engine::SearchInfo, took: f64, budget: f64, net: f64) {
-    println!(
+    info!(
         "move {} t={} -> {} d={}{} score={:.0} nodes={} ({:.1}/{:.0} ms, net~{:.0}, lat={})",
         gs.game.id,
         gs.turn,
@@ -132,21 +133,29 @@ async fn end_handler(Json(gs): Json<GameState>) -> StatusCode {
     clock::finish(&gs.game.id);
     sessions::finish(&gs.game.id);
     let won = or_empty(&gs.board.snakes).iter().any(|s| s.id == gs.you.id);
-    println!("end {} turn={} {}", gs.game.id, gs.turn, if won { "WIN/ALIVE" } else { "LOSS" });
+    info!("end {} turn={} {}", gs.game.id, gs.turn, if won { "WIN/ALIVE" } else { "LOSS" });
     StatusCode::OK
+}
+
+fn init_logging() {
+    let _ = dotenvy::dotenv();
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .target(env_logger::Target::Stdout)
+        .try_init();
 }
 
 #[compio::main]
 async fn main() {
+    init_logging();
     if let Err(e) = run().await {
-        eprintln!("snake-server: {e:#}");
+        error!("snake-server: {e:#}");
         std::process::exit(1);
     }
 }
 
 async fn run() -> Result<()> {
     let ms = warmup();
-    println!(
+    info!(
         "snake-server {}, runtime compio, threads {}, warmup {:.0} ms",
         api::VERSION.as_str(),
         *sessions::THREADS,

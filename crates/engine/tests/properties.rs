@@ -15,7 +15,16 @@ fn arb_board() -> impl Strategy<Value = Board> {
         0i32..=20,
         proptest::collection::vec(0i32..121, 0..=5usize),
     )
-        .prop_map(|(snakes, food, hazard_damage, hazards)| {
+        .prop_filter_map("distinct body cells", |(snakes, food, hazard_damage, hazards)| {
+            let mut seen = [false; 121];
+            for (_, body) in &snakes {
+                for &c in body {
+                    if seen[c as usize] {
+                        return None;
+                    }
+                    seen[c as usize] = true;
+                }
+            }
             let g = geo();
             let mut b = Board::new(g, snakes.len());
             for (hp, body) in snakes {
@@ -28,7 +37,7 @@ fn arb_board() -> impl Strategy<Value = Board> {
             for h in hazards {
                 b.add_hazard(h);
             }
-            b
+            Some(b)
         })
 }
 

@@ -11,3 +11,6 @@ rayon.workspace = true
 serde.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+env_logger.workspace = true
+log.workspace = true
+serde_path_to_error.workspace = true

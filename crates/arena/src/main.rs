@@ -817,6 +817,9 @@ fn run_depth(args: DepthArgs) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+        .target(env_logger::Target::Stderr)
+        .try_init();
     let mut args: Vec<String> = std::env::args().collect();
     let known = ["match", "tune", "reuse", "depth", "texel", "features", "probe", "-h", "--help", "-V", "--version"];
     if args.len() > 1 && !args[1].starts_with('-') && !known.contains(&args[1].as_str()) {

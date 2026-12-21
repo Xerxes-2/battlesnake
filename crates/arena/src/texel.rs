@@ -29,7 +29,8 @@ fn score(w: &Weights, s: &Sample) -> f64 {
     Eval::combine(w, &s.f)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct GameFile {
     n: i32,
     w: i32,
@@ -38,23 +39,20 @@ struct GameFile {
     frames: Vec<Frame>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct Frame {
     t: i32,
-    #[serde(default)]
     food: Vec<i32>,
-    #[serde(default)]
     snakes: Vec<SnakeFrame>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct SnakeFrame {
-    #[serde(default)]
     a: String,
     hp: i32,
-    #[serde(default)]
     body: Vec<i32>,
-    #[serde(default)]
     dt: Option<i32>,
 }
 
@@ -65,7 +63,14 @@ fn split_valid(path: &Path) -> bool {
 
 fn read_game(players: usize, path: &Path) -> Option<GameFile> {
     let text = fs::read_to_string(path).ok()?;
-    let game: GameFile = serde_json::from_str(&text).ok()?;
+    let mut de = serde_json::Deserializer::from_str(&text);
+    let game: GameFile = match serde_path_to_error::deserialize(&mut de) {
+        Ok(g) => g,
+        Err(e) => {
+            log::warn!("{}: {e}", path.display());
+            return None;
+        }
+    };
     (game.n == players as i32 && game.w == 11 && game.h == 11 && game.ruleset == "standard").then_some(game)
 }
 

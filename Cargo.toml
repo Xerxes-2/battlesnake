@@ -22,6 +22,10 @@ rayon = "1"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 proptest = "1"
+dotenvy = "0.15"
+env_logger = "0.11"
+log = "0.4"
+serde_path_to_error = "0.1"
 
 [profile.release]
 lto = "thin"
