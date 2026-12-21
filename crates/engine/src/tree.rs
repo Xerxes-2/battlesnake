@@ -165,33 +165,45 @@ fn order_moves(dst: &mut [Dir], off: usize, n: usize, hist: &[i32], head: i32, f
     }
 }
 
+#[inline]
+fn tail_bits(b: &Board) -> (u64, u64) {
+    let mut lo = 0u64;
+    let mut hi = 0u64;
+    for s in 0..b.num_snakes() {
+        if b.alive(s) {
+            let c = b.body(s, b.length(s) - 1);
+            if c < 64 {
+                lo |= 1u64 << c;
+            } else if c < 128 {
+                hi |= 1u64 << (c - 64);
+            }
+        }
+    }
+    (lo, hi)
+}
+
 /// A cell is blocked next turn if a body segment will still be there: anything except a tail that is about to move.
 #[inline]
-fn blocked(b: &Board, c: i32) -> bool {
+fn blocked(b: &Board, c: i32, tail_lo: u64, tail_hi: u64) -> bool {
     let o = b.occupancy(c);
     if o == 0 {
         false
     } else if o > 1 {
         true
     } else {
-        let mut tail = false;
-        for s in 0..b.num_snakes() {
-            if b.alive(s) && b.body(s, b.length(s) - 1) == c {
-                tail = true;
-            }
-        }
+        let tail = if c < 64 { tail_lo & (1u64 << c) } else { tail_hi & (1u64 << (c - 64)) } != 0;
         !tail
     }
 }
 
 /// Writes snake s's candidate moves into dst[off..] and returns how many.
 #[inline]
-fn gen_moves(geo: &Geometry, b: &Board, s: usize, dst: &mut [Dir], off: usize) -> usize {
+fn gen_moves(geo: &Geometry, b: &Board, s: usize, dst: &mut [Dir], off: usize, tail_lo: u64, tail_hi: u64) -> usize {
     let h = b.head(s);
     let mut k = 0usize;
     for d in Dir::ALL {
         let nb = geo.neighbor(h, d);
-        if nb >= 0 && !blocked(b, nb) {
+        if nb >= 0 && !blocked(b, nb, tail_lo, tail_hi) {
             dst[off + k] = d;
             k += 1;
         }
@@ -213,9 +225,9 @@ fn gen_moves(geo: &Geometry, b: &Board, s: usize, dst: &mut [Dir], off: usize) -
 
 /// Move for a snake that is not searched: the safe move whose target has the most open neighbours.
 #[inline]
-fn default_move(geo: &Geometry, b: &Board, s: usize) -> Dir {
+fn default_move(geo: &Geometry, b: &Board, s: usize, tail_lo: u64, tail_hi: u64) -> Dir {
     let mut tmp = [Dir::Up; 4];
-    let n = gen_moves(geo, b, s, &mut tmp, 0);
+    let n = gen_moves(geo, b, s, &mut tmp, 0, tail_lo, tail_hi);
     let h = b.head(s);
     let mut best = tmp[0];
     let mut best_free = -1;
@@ -225,7 +237,7 @@ fn default_move(geo: &Geometry, b: &Board, s: usize) -> Dir {
             let mut free = 0;
             for nb_dir in Dir::ALL {
                 let nb = geo.neighbor(t, nb_dir);
-                if nb >= 0 && !blocked(b, nb) {
+                if nb >= 0 && !blocked(b, nb, tail_lo, tail_hi) {
                     free += 1;
                 }
             }
@@ -394,10 +406,11 @@ impl Searcher {
 
     /// Value of boards[ply] for me with `depth` plies left, inside the window (alpha, beta).
     fn max_node(&mut self, ply: usize, depth: usize, alpha: f64, beta: f64, n_mine: usize) -> f64 {
+        let (tail_lo, tail_hi) = tail_bits(&self.boards[ply]);
         let nm = if ply == 0 {
             n_mine
         } else {
-            gen_moves(&self.geo, &self.boards[ply], self.me, &mut self.my_moves[ply], 0)
+            gen_moves(&self.geo, &self.boards[ply], self.me, &mut self.my_moves[ply], 0, tail_lo, tail_hi)
         };
         let my_head0 = self.boards[ply].head(self.me);
         let ms = self.max_snakes;
@@ -480,14 +493,22 @@ impl Searcher {
                     && ((self.sound_proofs && opps == 1) || dist <= 2 * depth as i32)
                 {
                     self.adv[row + na] = s;
-                    let ac = gen_moves(&self.geo, &self.boards[ply], s, &mut self.adv_moves[am_row..], na * 4);
+                    let ac = gen_moves(
+                        &self.geo,
+                        &self.boards[ply],
+                        s,
+                        &mut self.adv_moves[am_row..],
+                        na * 4,
+                        tail_lo,
+                        tail_hi,
+                    );
                     self.adv_count[row + na] = ac;
                     if self.ordering && ac > 1 {
                         order_moves(&mut self.adv_moves[am_row..], na * 4, ac, &self.hist_opp, h, -1, &mut self.key);
                     }
                     na += 1;
                 } else {
-                    let d = default_move(&self.geo, &self.boards[ply], s);
+                    let d = default_move(&self.geo, &self.boards[ply], s, tail_lo, tail_hi);
                     self.moves[row + s] = d;
                     simplified = true;
                 }
@@ -763,7 +784,8 @@ impl Searcher {
             self.hist_opp[i] >>= 2;
         }
 
-        let nm = gen_moves(&self.geo, &self.boards[0], self.me, &mut self.my_moves[0], 0);
+        let (tail_lo, tail_hi) = tail_bits(&self.boards[0]);
+        let nm = gen_moves(&self.geo, &self.boards[0], self.me, &mut self.my_moves[0], 0, tail_lo, tail_hi);
         self.set_root_penalties(nm);
         let mut result = SearchInfo { move_dir: self.my_moves[0][0], depth: 0, score: 0.0, nodes: 0, relaxed: false };
 

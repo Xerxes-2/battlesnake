@@ -531,10 +531,12 @@ impl Board {
         self.food_lo = o.food_lo;
         self.food_hi = o.food_hi;
         let n = self.num_snakes;
-        self.health[..n].copy_from_slice(&o.health[..n]);
-        self.length[..n].copy_from_slice(&o.length[..n]);
-        self.head_pos[..n].copy_from_slice(&o.head_pos[..n]);
-        self.alive[..n].copy_from_slice(&o.alive[..n]);
+        for s in 0..n {
+            self.health[s] = o.health[s];
+            self.length[s] = o.length[s];
+            self.head_pos[s] = o.head_pos[s];
+            self.alive[s] = o.alive[s];
+        }
         for s in 0..n {
             if self.alive[s] {
                 let b = s * self.ring_size;

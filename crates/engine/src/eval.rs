@@ -31,6 +31,8 @@ pub struct Territory {
     queue: Vec<i32>,
     area: Vec<i32>,
     nearest_food: Vec<i32>,
+    owned_lo: Vec<u64>,
+    owned_hi: Vec<u64>,
     bits_ok: bool,
     fr_lo: Vec<u64>,
     fr_hi: Vec<u64>,
@@ -78,6 +80,8 @@ impl Territory {
             queue: vec![0; cells],
             area: vec![0; max_snakes],
             nearest_food: vec![i32::MAX; max_snakes],
+            owned_lo: vec![0; max_snakes],
+            owned_hi: vec![0; max_snakes],
             bits_ok,
             fr_lo: vec![0; max_snakes + 1],
             fr_hi: vec![0; max_snakes + 1],
@@ -122,6 +126,16 @@ impl Territory {
 
     /// Same result as `voronoi_scalar` for Area/NearestFood, one BFS level per iteration over whole bitboards.
     pub fn voronoi_bits(&mut self, b: &Board) {
+        let w = self.w1;
+        if w == 11 {
+            self.voronoi_bits_w::<11>(b, w);
+        } else {
+            self.voronoi_bits_w::<0>(b, w);
+        }
+    }
+
+    #[inline]
+    fn voronoi_bits_w<const W: i32>(&mut self, b: &Board, runtime_w: i32) {
         let n = b.num_snakes();
         let mut on_lo = 0u64;
         let mut on_hi = 0u64;
@@ -135,6 +149,8 @@ impl Territory {
         for s in 0..n {
             self.area[s] = 0;
             self.nearest_food[s] = i32::MAX;
+            self.owned_lo[s] = 0;
+            self.owned_hi[s] = 0;
             self.fr_lo[s] = 0;
             self.fr_hi[s] = 0;
             if b.alive(s) {
@@ -170,11 +186,10 @@ impl Territory {
         self.rel_hi[..max_len].fill(0);
 
         {
-            let rl = &mut self.rel_lo;
-            let rh = &mut self.rel_hi;
+            let rl = &mut self.rel_lo[..max_len];
+            let rh = &mut self.rel_hi[..max_len];
             let ring = b.ring_arr();
             let rs = b.ring_size();
-            let rmask = rs - 1;
 
             for s in 0..n {
                 if b.alive(s) {
@@ -182,8 +197,11 @@ impl Territory {
                     let bs = s * rs;
                     let hp = b.head_pos_arr()[s];
                     let mut prev = ring[bs + hp];
-                    for k in 1..len {
-                        let c = ring[bs + ((hp + k) & rmask)];
+                    let mut k = 1usize;
+                    let start = hp + 1;
+                    let count = len - 1;
+                    let first = count.min(rs - start);
+                    for &c in &ring[bs + start..bs + start + first] {
                         if c != prev {
                             let d = len - k;
                             if c < 64 {
@@ -193,6 +211,19 @@ impl Territory {
                             }
                         }
                         prev = c;
+                        k += 1;
+                    }
+                    for &c in &ring[bs..bs + count - first] {
+                        if c != prev {
+                            let d = len - k;
+                            if c < 64 {
+                                rl[d] |= 1u64 << c;
+                            } else {
+                                rh[d] |= 1u64 << (c - 64);
+                            }
+                        }
+                        prev = c;
+                        k += 1;
                     }
                 }
             }
@@ -202,8 +233,22 @@ impl Territory {
         let mut r_hi = on_hi;
         let fd_lo = b.food_lo();
         let fd_hi = b.food_hi();
-        let w = self.w1;
+        let w = if W == 0 { runtime_w } else { W };
         let iw = 64 - w;
+        let full_lo = self.full_lo;
+        let full_hi = self.full_hi;
+        let nc0_lo = self.nc0_lo;
+        let nc0_hi = self.nc0_hi;
+        let ncl_lo = self.ncl_lo;
+        let ncl_hi = self.ncl_hi;
+        let rel_lo = &self.rel_lo;
+        let rel_hi = &self.rel_hi;
+        let fr_lo = &mut self.fr_lo[..=n];
+        let fr_hi = &mut self.fr_hi[..=n];
+        let area = &mut self.area[..n];
+        let nearest_food = &mut self.nearest_food[..n];
+        let owned_lo = &mut self.owned_lo[..n];
+        let owned_hi = &mut self.owned_hi[..n];
         let mut d = 0i32;
         let mut active = true;
 
@@ -211,28 +256,28 @@ impl Territory {
             d += 1;
             if (d as usize) < max_len {
                 let dd = d as usize;
-                bl_lo &= !self.rel_lo[dd];
-                bl_hi &= !self.rel_hi[dd];
+                bl_lo &= !rel_lo[dd];
+                bl_hi &= !rel_hi[dd];
             }
 
-            let free_lo = self.full_lo & !(r_lo | bl_lo);
-            let free_hi = self.full_hi & !(r_hi | bl_hi);
+            let free_lo = full_lo & !(r_lo | bl_lo);
+            let free_hi = full_hi & !(r_hi | bl_hi);
             on_lo = 0;
             on_hi = 0;
             tw_lo = 0;
             tw_hi = 0;
 
-            for p in 0..=n {
-                let lo = self.fr_lo[p];
-                let hi = self.fr_hi[p];
+            for (lo_slot, hi_slot) in fr_lo.iter_mut().zip(fr_hi.iter_mut()) {
+                let lo = *lo_slot;
+                let hi = *hi_slot;
                 if (lo | hi) != 0 {
-                    let e_lo = (((lo << 1) & self.nc0_lo)
-                        | (((lo >> 1) | (hi << 63)) & self.ncl_lo)
+                    let e_lo = (((lo << 1) & nc0_lo)
+                        | (((lo >> 1) | (hi << 63)) & ncl_lo)
                         | (lo << w)
                         | ((lo >> w) | (hi << iw)))
                         & free_lo;
-                    let e_hi = ((((hi << 1) | (lo >> 63)) & self.nc0_hi)
-                        | ((hi >> 1) & self.ncl_hi)
+                    let e_hi = ((((hi << 1) | (lo >> 63)) & nc0_hi)
+                        | ((hi >> 1) & ncl_hi)
                         | ((hi << w) | (lo >> iw))
                         | (hi >> w))
                         & free_hi;
@@ -240,28 +285,32 @@ impl Territory {
                     tw_hi |= on_hi & e_hi;
                     on_lo |= e_lo;
                     on_hi |= e_hi;
-                    self.fr_lo[p] = e_lo;
-                    self.fr_hi[p] = e_hi;
+                    *lo_slot = e_lo;
+                    *hi_slot = e_hi;
                 }
             }
 
             for s in 0..n {
-                let o_lo = self.fr_lo[s] & !tw_lo;
-                let o_hi = self.fr_hi[s] & !tw_hi;
+                let o_lo = fr_lo[s] & !tw_lo;
+                let o_hi = fr_hi[s] & !tw_hi;
                 if (o_lo | o_hi) != 0 {
-                    self.area[s] += o_lo.count_ones() as i32 + o_hi.count_ones() as i32;
-                    if self.nearest_food[s] == i32::MAX && ((o_lo & fd_lo) | (o_hi & fd_hi)) != 0 {
-                        self.nearest_food[s] = d;
+                    owned_lo[s] |= o_lo;
+                    owned_hi[s] |= o_hi;
+                    if nearest_food[s] == i32::MAX && ((o_lo & fd_lo) | (o_hi & fd_hi)) != 0 {
+                        nearest_food[s] = d;
                     }
                 }
-                self.fr_lo[s] = o_lo;
-                self.fr_hi[s] = o_hi;
+                fr_lo[s] = o_lo;
+                fr_hi[s] = o_hi;
             }
-            self.fr_lo[n] |= tw_lo;
-            self.fr_hi[n] |= tw_hi;
+            fr_lo[n] |= tw_lo;
+            fr_hi[n] |= tw_hi;
             r_lo |= on_lo;
             r_hi |= on_hi;
             active = (on_lo | on_hi) != 0;
+        }
+        for s in 0..n {
+            area[s] = owned_lo[s].count_ones() as i32 + owned_hi[s].count_ones() as i32;
         }
     }
 
